@@ -22,10 +22,11 @@ function restoreBackupDrafts(drafts,mode){
     localStorage.setItem(key,JSON.stringify(merged));
   }
 }
-async function exportFullBackup(){
-  if(!window.JSZip)return alert('备份组件未加载，请联网后重试。');
-  try{
-    let zip=new JSZip(),allImages=await allNoteImages(),images=backupOwnedImages(allImages,notes,diaries),manifest=[],imageIds=new Set(images.map(image=>image.id));
+function backupItemStamp(item){return Date.parse(item?.updatedAt||item?.createdAt||0)||0}
+function mergeBackupList(local,incoming,key){let map=new Map((local||[]).map(item=>[key(item),item]));for(let item of incoming||[]){let id=key(item),old=map.get(id);if(!old||backupItemStamp(item)>backupItemStamp(old)||(backupItemStamp(item)===backupItemStamp(old)&&JSON.stringify(item).length>JSON.stringify(old).length))map.set(id,old&&id===item.date?{...item,id:old.id||item.id}:item)}return [...map.values()]}
+async function buildFullBackup(){
+  if(!window.JSZip)throw new Error('备份组件未加载，请联网后重试。');
+  let zip=new JSZip(),allImages=await allNoteImages(),images=backupOwnedImages(allImages,notes,diaries),manifest=[],imageIds=new Set(images.map(image=>image.id));
     let missing=backupImageReferences(notes,diaries).find(ref=>!imageIds.has(ref.id));
     if(missing)throw new Error(`${backupImageLocation({id:missing.id,noteId:missing.owner.id},notes,diaries)} 引用的图片 ${missing.id} 在本机不存在；备份未生成`);
     let empty=images.find(image=>!image.blob||!Number.isFinite(image.blob.size)||image.blob.size<=0);
@@ -33,8 +34,22 @@ async function exportFullBackup(){
     let usedNames=new Set();for(let image of images){let note=notes.find(item=>item.id===image.noteId),diary=diaries.find(item=>item.id===image.noteId),extension=(image.name||'').split('.').pop()||'jpg',base=note?`随手记${imageStamp(note.createdAt)}`:diary?`日记${diary.date.replaceAll('-','')}`:`图片${image.id}`,name=`${base}.${extension}`,number=2;while(usedNames.has(name)){name=`${base}_${number++}.${extension}`}usedNames.add(name);let path=`images/${name}`;zip.file(path,image.blob);manifest.push({id:image.id,noteId:image.noteId,name,type:image.type,path})}
     zip.file('backup.json',JSON.stringify({version:1,exportedAt:new Date().toISOString(),records,notes,diaries,observations,references:window.getReferencesForBackup?.()||[],manuscripts:window.getManuscriptsForBackup?.()||[],plans:window.getInsightPlansForSync?.()||{},summaries:window.getInsightSummariesForSync?.()||{},drafts:backupDrafts(),images:manifest},null,2));
     zip.file('日迹复盘.xlsx',excelBlob());
-    download(await zip.generateAsync({type:'blob'}),`日迹完整备份_${backupStamp()}.zip`,'application/zip');
-    let orphanCount=allImages.length-images.length;
+  return {blob:await zip.generateAsync({type:'blob'}),orphanCount:allImages.length-images.length};
+}
+function backupSizeText(bytes){if(!Number.isFinite(bytes))return '无法计算';if(bytes<1024)return `${bytes} B`;if(bytes<1024*1024)return `${(bytes/1024).toFixed(1)} KB`;return `${(bytes/1024/1024).toFixed(bytes<10*1024*1024?2:1)} MB`}
+let backupSizeRequest=0;
+async function refreshFullBackupSize(){
+  let target=$('#fullBackupSize');if(!target)return;
+  let request=++backupSizeRequest;target.textContent='当前完整备份包：正在计算…';
+  try{let {blob}=await buildFullBackup();if(request===backupSizeRequest)target.textContent=`当前完整备份包：${backupSizeText(blob.size)}`}
+  catch(error){if(request===backupSizeRequest)target.textContent=`当前完整备份包：暂时无法计算（${error.message}）`}
+}
+window.refreshFullBackupSize=refreshFullBackupSize;
+async function exportFullBackup(){
+  try{
+    let {blob,orphanCount}=await buildFullBackup();
+    download(blob,`日迹完整备份_${backupStamp()}.zip`,'application/zip');
+    let size=$('#fullBackupSize');if(size)size.textContent=`当前完整备份包：${backupSizeText(blob.size)}`;
     if(orphanCount)alert(`备份包已生成。已跳过 ${orphanCount} 张不属于任何现存记录的残留图片；记录和关联图片均已备份。`);
   }catch(error){alert(`生成完整备份失败：${error.message}`)}
 }
@@ -50,14 +65,17 @@ async function restoreFullBackup(file){
   if(missing)throw new Error(`备份包缺少记录引用的图片：${missing.id}`);
   let mode=$('#restoreMode').value,word=mode==='replace'?'完全恢复会清空本机现有记录和图片，确定继续吗？':'合并恢复会用备份中相同日期的内容及图片覆盖本机内容，确定继续吗？';
   if(!confirm(word))return;
-  let restoredRecords=data.records.map(item=>({...item,updatedAt:restoredAt})),restoredNotes=data.notes.map(item=>({...item,updatedAt:restoredAt})),restoredDiaries=(data.diaries||[]).map(item=>({...item,updatedAt:restoredAt})),restoredObservations=(data.observations||[]).map(item=>({...item,updatedAt:restoredAt}));
-  if(mode==='replace'){records=restoredRecords;notes=restoredNotes;diaries=restoredDiaries;if(Array.isArray(data.observations))observations=restoredObservations;await clearNoteImages()}
-  else{
-    let recordMap=new Map(records.map(record=>[record.date,record]));for(let record of restoredRecords)recordMap.set(record.date,{...(recordMap.get(record.date)||{}),...record,id:recordMap.get(record.date)?.id||record.id});records=[...recordMap.values()];
-    let noteMap=new Map(notes.map(note=>[note.id,note]));for(let note of restoredNotes)noteMap.set(note.id,note);notes=[...noteMap.values()];
-    let diaryMap=new Map(diaries.map(diary=>[diary.date,diary]));for(let diary of restoredDiaries)diaryMap.set(diary.date,diary);diaries=[...diaryMap.values()];
-    let observationMap=new Map(observations.map(item=>[item.id,item]));for(let item of restoredObservations){let old=observationMap.get(item.id);observationMap.set(item.id,{...old,...item,...(old?.originalText!==undefined&&item.originalText===undefined?{originalText:old.originalText,originalSource:old.originalSource}:{})})}observations=[...observationMap.values()];
-  }
-  let planCount=window.restoreInsightPlans?.(data.plans,mode,restoredAt)||0,summaryCount=window.restoreInsightSummaries?.(data.summaries,mode,restoredAt)||0,referenceCount=window.restoreReferences?.(data.references,mode,restoredAt)||0,manuscriptCount=window.restoreManuscripts?.(data.manuscripts,mode,restoredAt)||0;await restoreNoteImages(images);restoreBackupDrafts(data.drafts,mode);window.markCloudRestorePending?.();localStorage.setItem('phd-cloud-restore-pending',restoredAt);save();saveNotes();saveDiaries();saveObservations();page('home');restoreStatus(`恢复完成：${data.records.length} 天复盘，${data.notes.length} 条随手记，${images.length} 张图片，${(data.diaries||[]).length} 篇日记，${restoredObservations.length} 篇写作记录${referenceCount?`，${referenceCount} 篇参考文献`:''}${manuscriptCount?`，${manuscriptCount} 篇文稿`:''}${planCount?`，${planCount} 条计划`:''}${summaryCount?`，${summaryCount} 个洞见周期`:''}。${!Array.isArray(data.observations)?'旧版备份不含写作记录，已保留本机写作记录。':''}${!Array.isArray(data.references)?'旧版备份不含参考文献，已保留本机参考文献。':''}${!Array.isArray(data.manuscripts)?'旧版备份不含文稿，已保留本机文稿。':''}下一次同步会优先保留本次恢复的数据。`);
+  await window.beginCloudRestoreImport?.();
+  try{
+    let withStamp=item=>({...item,updatedAt:item.updatedAt||item.createdAt||restoredAt}),restoredRecords=data.records.map(withStamp),restoredNotes=data.notes.map(withStamp),restoredDiaries=(data.diaries||[]).map(withStamp),restoredObservations=(data.observations||[]).map(withStamp);
+    if(mode==='replace'){records=restoredRecords;notes=restoredNotes;diaries=restoredDiaries;if(Array.isArray(data.observations))observations=restoredObservations;await clearNoteImages()}
+    else{
+      records=mergeBackupList(records,restoredRecords,item=>item.date);
+      notes=mergeBackupList(notes,restoredNotes,item=>item.id);
+      diaries=mergeBackupList(diaries,restoredDiaries,item=>item.date);
+      let originalObservations=new Map(observations.filter(item=>item.originalText!==undefined).map(item=>[item.id,item]));observations=mergeBackupList(observations,restoredObservations,item=>item.id).map(item=>{let old=originalObservations.get(item.id);return old&&item.originalText===undefined?{...item,originalText:old.originalText,originalSource:old.originalSource}:item});
+    }
+    let planCount=window.restoreInsightPlans?.(data.plans,mode,restoredAt)||0,summaryCount=window.restoreInsightSummaries?.(data.summaries,mode,restoredAt)||0,referenceCount=window.restoreReferences?.(data.references,mode,restoredAt)||0,manuscriptCount=window.restoreManuscripts?.(data.manuscripts,mode,restoredAt)||0;await restoreNoteImages(images);restoreBackupDrafts(data.drafts,mode);window.markCloudRestorePending?.();localStorage.setItem('phd-cloud-restore-pending',restoredAt);save();saveNotes();saveDiaries();saveObservations();page('home');restoreStatus(`恢复完成：${data.records.length} 天复盘，${data.notes.length} 条随手记，${images.length} 张图片，${(data.diaries||[]).length} 篇日记，${restoredObservations.length} 篇写作记录${referenceCount?`，${referenceCount} 篇参考文献`:''}${manuscriptCount?`，${manuscriptCount} 篇文稿`:''}${planCount?`，${planCount} 条计划`:''}${summaryCount?`，${summaryCount} 个洞见周期`:''}。${!Array.isArray(data.observations)?'旧版备份不含写作记录，已保留本机写作记录。':''}${!Array.isArray(data.references)?'旧版备份不含参考文献，已保留本机参考文献。':''}${!Array.isArray(data.manuscripts)?'旧版备份不含文稿，已保留本机文稿。':''}下一次同步会优先保留本次恢复的数据。`);
+  }finally{window.endCloudRestoreImport?.()}
 }
 $('#fullBackup').onclick=exportFullBackup;

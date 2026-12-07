@@ -1,7 +1,7 @@
-const CLOUD_CONFIG_KEY='phd-cloud-config',CLOUD_IMAGE_BUCKET='phd-note-images',CLOUD_IMAGE_MODE_KEY='phd-cloud-image-mode',CLOUD_EMAIL_KEY='phd-cloud-email',CLOUD_IMAGE_LIMIT=500*1024,CLOUD_DELETIONS_KEY='phd-cloud-deletions',CLOUD_RESTORE_PENDING_KEY='phd-cloud-restore-pending',CLOUD_CLEANUP_LAST_KEY='phd-cloud-cleanup-last',CLOUD_SKIPPED_IMAGES_KEY='phd-cloud-skipped-images',CLOUD_REMOTE_STATE_PREFIX='phd-cloud-remote-state:',CLOUD_CLEANUP_INTERVAL=7*24*60*60*1000,CLOUD_AUTO_SYNC_INTERVAL=15*60*1000,CLOUD_IMAGE_CONCURRENCY=2,CLOUD_REQUEST_TIMEOUT=30000,CLOUD_IMAGE_REQUEST_TIMEOUT=45000,CLOUD_IMAGE_PROCESS_TIMEOUT=15000;
+const CLOUD_CONFIG_KEY='phd-cloud-config',CLOUD_IMAGE_BUCKET='phd-note-images',CLOUD_IMAGE_MODE_KEY='phd-cloud-image-mode',CLOUD_EMAIL_KEY='phd-cloud-email',CLOUD_IMAGE_LIMIT=500*1024,CLOUD_DELETIONS_KEY='phd-cloud-deletions',CLOUD_RESTORE_PENDING_KEY='phd-cloud-restore-pending',CLOUD_CLEANUP_LAST_KEY='phd-cloud-cleanup-last',CLOUD_SKIPPED_IMAGES_KEY='phd-cloud-skipped-images',CLOUD_REMOTE_STATE_PREFIX='phd-cloud-remote-state:',CLOUD_CLEANUP_INTERVAL=7*24*60*60*1000,CLOUD_AUTO_SYNC_INTERVAL=15*60*1000,CLOUD_IMAGE_CONCURRENCY=2,CLOUD_REQUEST_TIMEOUT=30000,CLOUD_IMAGE_REQUEST_TIMEOUT=45000,CLOUD_IMAGE_PROCESS_TIMEOUT=15000,CLOUD_AUTO_MONTHLY_BUDGET=4*1000*1000*1000,CLOUD_AUTO_DEVICE_COUNT=2,CLOUD_BILLING_DAY=10,CLOUD_USAGE_KEY='phd-cloud-egress-usage-v1',CLOUD_LAST_PAYLOAD_BYTES_KEY='phd-cloud-last-payload-bytes';
 // Publishable key: this is intentionally public client configuration, not a secret.
 const CLOUD_DEFAULT_CONFIG=Object.freeze({url:'https://vyabmqgisuoiqvyzbpwf.supabase.co',key:'sb_publishable_mQFR2_NI6wrON63ccrysEQ_lYSUqWy7'});
-let cloudClient=null,cloudUser=null,cloudTimer=null,cloudSyncing=false,cloudSyncQueued=false,cloudQueuedPullFirst=false,cloudQueuedManual=false,cloudPasswordRecovery=false,cloudRemoteImageIds=new Set(),cloudRemoteImageTypes=new Map(),cloudRemoteImageManifest=[],cloudRemotePayload=null,cloudRemoteUpdatedAt=null,cloudRemoteFingerprint='',cloudProblemImage=null,cloudAutoSyncPaused=false;
+let cloudClient=null,cloudUser=null,cloudTimer=null,cloudSyncing=false,cloudSyncQueued=false,cloudQueuedPullFirst=false,cloudQueuedManual=false,cloudPasswordRecovery=false,cloudRestoreImporting=false,cloudRemoteImageIds=new Set(),cloudRemoteImageTypes=new Map(),cloudRemoteImageManifest=[],cloudRemotePayload=null,cloudRemoteUpdatedAt=null,cloudRemoteFingerprint='',cloudProblemImage=null,cloudAutoSyncPaused=false;
 
 function cloudConfig(){return CLOUD_DEFAULT_CONFIG}
 function cloudImageMode(){return localStorage.getItem(CLOUD_IMAGE_MODE_KEY)||'compressed'}
@@ -15,7 +15,20 @@ function locateCloudProblem(){if(!cloudProblemImage)return;let note=notes.find(i
 function skipCloudProblem(){if(!cloudProblemImage?.imageId)return;if(!confirm(`跳过“${cloudProblemImage.name}”的云端同步吗？\n\n本机图片不会删除，但其他设备不会收到这张图片；文字和其他图片会继续同步。`))return;let skipped=cloudSkippedImages();skipped.add(cloudProblemImage.imageId);saveCloudSkippedImages(skipped);let name=cloudProblemImage.name;setCloudProblem(null);cloudStatus(`已跳过“${name}”，正在继续同步…`);syncCloud(true,true)}
 function cloudSizeText(bytes){return `${(bytes/1024/1024).toFixed(bytes<1024*1024?2:1)} MB`}
 function cloudTransferSize(bytes=null){let target=$('#cloudTransferSize');if(target)target.textContent=bytes===null?'（本次同步待开始）':`（本次同步 ${cloudSizeText(bytes)}）`}
+function cloudDateKey(date=new Date()){let y=date.getFullYear(),m=String(date.getMonth()+1).padStart(2,'0'),d=String(date.getDate()).padStart(2,'0');return `${y}-${m}-${d}`}
+function cloudBillingPeriod(now=new Date()){let start=new Date(now.getFullYear(),now.getMonth()-(now.getDate()<CLOUD_BILLING_DAY?1:0),CLOUD_BILLING_DAY),end=new Date(start.getFullYear(),start.getMonth()+1,CLOUD_BILLING_DAY),days=Math.round((end-start)/86400000);return {start,end,days,key:cloudDateKey(start)}}
+function cloudUsageState(){let period=cloudBillingPeriod(),value;try{value=JSON.parse(localStorage.getItem(CLOUD_USAGE_KEY)||'{}')}catch{value={}}if(value.period!==period.key)value={period:period.key,days:{}};if(!value.days||typeof value.days!=='object')value.days={};return value}
+function saveCloudUsage(value){localStorage.setItem(CLOUD_USAGE_KEY,JSON.stringify(value));return value}
+function cloudUsageInfo(){let period=cloudBillingPeriod(),state=cloudUsageState(),today=cloudDateKey(),used=Math.max(0,Number(state.days[today])||0),daily=CLOUD_AUTO_MONTHLY_BUDGET/CLOUD_AUTO_DEVICE_COUNT/period.days,cycleUsed=Object.values(state.days).reduce((sum,value)=>sum+(Number(value)||0),0),deviceMonthly=CLOUD_AUTO_MONTHLY_BUDGET/CLOUD_AUTO_DEVICE_COUNT;return {period,state,today,used,daily,remaining:Math.max(0,daily-used),cycleUsed,deviceMonthly}}
+function cloudRecordDownload(bytes){bytes=Math.max(0,Number(bytes)||0);if(!bytes)return cloudUsageInfo();let info=cloudUsageInfo();info.state.days[info.today]=(Number(info.state.days[info.today])||0)+bytes;saveCloudUsage(info.state);renderCloudQuota();return cloudUsageInfo()}
+function cloudQuotaError(required=0){let info=cloudUsageInfo(),error=new Error(`今日自动同步额度不足（剩余 ${cloudSizeText(info.remaining)}，待下载约 ${cloudSizeText(required)}）。请导出完整备份包，在另一端合并导入`);error.cloudQuota=true;return error}
+function cloudRequireQuota(bytes){let info=cloudUsageInfo();if(bytes>info.remaining)throw cloudQuotaError(bytes);return info}
+function renderCloudQuota(){let target=$('#cloudQuotaSummary');if(!target)return;let info=cloudUsageInfo(),cycleEnd=cloudDateKey(info.period.end),totalDaily=info.daily*CLOUD_AUTO_DEVICE_COUNT;target.textContent=`自动同步安全额度：4 GB/月（桌面与 iPhone 各分一半）；今日两端合计 ${cloudSizeText(totalDaily)}，本设备已用 ${cloudSizeText(info.used)} / ${cloudSizeText(info.daily)}；本周期至 ${cycleEnd}。达到额度后请使用完整备份包手动传输。`}
 function cloudWait(ms){return new Promise(resolve=>setTimeout(resolve,ms))}
+async function beginCloudRestoreImport(){clearTimeout(cloudTimer);cloudRestoreImporting=true;while(cloudSyncing)await cloudWait(50)}
+function endCloudRestoreImport(){cloudRestoreImporting=false;setTimeout(()=>window.scheduleCloudSync?.(),0)}
+window.beginCloudRestoreImport=beginCloudRestoreImport;
+window.endCloudRestoreImport=endCloudRestoreImport;
 async function cloudTimed(task,timeout,label){let timer;try{return await Promise.race([Promise.resolve().then(task),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(`${label}超时，请检查网络后重试`)),timeout)})])}finally{clearTimeout(timer)}}
 function cloudQuotaFailure(error){let message=String(error?.message||error||'');return error?.name==='QuotaExceededError'||/quota|resource.*exhausted|usage.*limit|bandwidth.*limit|egress.*limit/i.test(message)}
 function cloudFriendlyError(error){if(!cloudQuotaFailure(error))return error instanceof Error?error:new Error(String(error||'未知错误'));let result=new Error('同步服务流量或本机存储额度已满，已暂停后台自动同步。请等待额度恢复或升级后，再点击“立即同步”。');result.cloudQuota=true;return result}
@@ -86,13 +99,14 @@ function renderCloudSettings(){
   $('#cloudSignOut').hidden=!connected;
   $('#cloudStatus').textContent=recovering?'请设置新密码；完成后即可继续自动同步。':connected?`已登录 ${cloudUser.email}，记录会自动同步。`:'请输入邮箱和密码登录。';
   cloudTransferSize();
+  renderCloudQuota();
 }
 
 function ensureCloudSettings(){
   if($('#cloudSettings'))return;
   let section=document.createElement('article');
   section.id='cloudSettings';
-  section.innerHTML='<h2>多端自动同步</h2><label class="cloud-image-mode" style="display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;margin:8px 0 12px"><span>图片同步方式</span><select id="cloudImageMode" style="width:auto;max-width:62vw;margin:0"><option value="compressed">自动压缩至 500 KB（推荐）</option><option value="original">保留原图</option></select></label><p>使用同一账号登录后，iPhone 网页版与 Windows 桌面版会自动同步复盘、随手记、日记、写作、参考文献、文稿和图片。</p><div class="cloud-credentials" style="display:grid;gap:10px;margin:12px 0 4px"><input id="cloudEmail" class="cloud-field" style="width:100%;box-sizing:border-box;border:0;border-radius:11px;padding:12px;background:#e5e5ea;color:#1c1c1e;font:inherit;margin:0" type="email" placeholder="登录邮箱"><div style="display:flex;gap:8px"><input id="cloudPassword" class="cloud-field" style="flex:1;width:100%;box-sizing:border-box;border:0;border-radius:11px;padding:12px;background:#e5e5ea;color:#1c1c1e;font:inherit;margin:0" type="password" placeholder="密码（Windows 与 iPhone 使用同一密码）"><button id="cloudTogglePassword" class="plain" type="button" aria-label="显示密码">显示</button></div></div><button id="cloudPasswordLogin" type="button">邮箱密码登录</button><button id="cloudResetPassword" class="plain" type="button">忘记密码</button><button id="cloudRegister" class="plain" type="button">首次注册账号</button><button id="cloudLogin" class="plain" type="button">或发送登录链接</button><div id="cloudRecovery" hidden><p>请设置至少 6 位的新密码：</p><input id="cloudNewPassword" class="cloud-field" type="password" placeholder="新密码（至少 6 位）"><input id="cloudNewPasswordConfirm" class="cloud-field" type="password" placeholder="再次输入新密码"><button id="cloudUpdatePassword" type="button">保存新密码</button></div><button id="cloudSyncNow" type="button">立即同步</button><button id="cloudSignOut" class="plain" type="button">退出登录</button><p id="cloudStatus" class="status"></p><button id="cloudLocateProblem" class="plain" type="button" hidden>查看问题图片位置</button><button id="cloudSkipProblem" class="plain" type="button" hidden>跳过此图片并继续同步</button>';
+  section.innerHTML='<h2>多端自动同步</h2><label class="cloud-image-mode" style="display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;margin:8px 0 12px"><span>图片同步方式</span><select id="cloudImageMode" style="width:auto;max-width:62vw;margin:0"><option value="compressed">自动压缩至 500 KB（推荐）</option><option value="original">保留原图</option></select></label><p>使用同一账号登录后，iPhone 网页版与 Windows 桌面版会自动同步复盘、随手记、日记、写作、参考文献、文稿和图片。</p><p id="cloudQuotaSummary" class="status"></p><div class="cloud-credentials" style="display:grid;gap:10px;margin:12px 0 4px"><input id="cloudEmail" class="cloud-field" style="width:100%;box-sizing:border-box;border:0;border-radius:11px;padding:12px;background:#e5e5ea;color:#1c1c1e;font:inherit;margin:0" type="email" placeholder="登录邮箱"><div style="display:flex;gap:8px"><input id="cloudPassword" class="cloud-field" style="flex:1;width:100%;box-sizing:border-box;border:0;border-radius:11px;padding:12px;background:#e5e5ea;color:#1c1c1e;font:inherit;margin:0" type="password" placeholder="密码（Windows 与 iPhone 使用同一密码）"><button id="cloudTogglePassword" class="plain" type="button" aria-label="显示密码">显示</button></div></div><button id="cloudPasswordLogin" type="button">邮箱密码登录</button><button id="cloudResetPassword" class="plain" type="button">忘记密码</button><button id="cloudRegister" class="plain" type="button">首次注册账号</button><button id="cloudLogin" class="plain" type="button">或发送登录链接</button><div id="cloudRecovery" hidden><p>请设置至少 6 位的新密码：</p><input id="cloudNewPassword" class="cloud-field" type="password" placeholder="新密码（至少 6 位）"><input id="cloudNewPasswordConfirm" class="cloud-field" type="password" placeholder="再次输入新密码"><button id="cloudUpdatePassword" type="button">保存新密码</button></div><button id="cloudSyncNow" type="button">检查自动同步</button><button id="cloudExportBackup" class="plain" type="button">导出完整备份包手动传输</button><button id="cloudSignOut" class="plain" type="button">退出登录</button><p id="cloudStatus" class="status"></p><button id="cloudLocateProblem" class="plain" type="button" hidden>查看问题图片位置</button><button id="cloudSkipProblem" class="plain" type="button" hidden>跳过此图片并继续同步</button>';
   let transferSize=document.createElement('small');transferSize.id='cloudTransferSize';transferSize.style.cssText='font-size:13px;font-weight:400;color:#8e8e93';section.querySelector('h2').append(' ',transferSize);
   $('#preferences').prepend(section);
   $('#cloudImageMode').onchange=event=>{localStorage.setItem(CLOUD_IMAGE_MODE_KEY,event.target.value);saveDesktopSyncSettings();cloudStatus(event.target.value==='original'?'下次同步将上传原图。':'下次同步将把图片压缩至 500 KB。');window.scheduleCloudSync?.()};
@@ -103,6 +117,7 @@ function ensureCloudSettings(){
   $('#cloudLogin').onclick=sendCloudLogin;
   $('#cloudUpdatePassword').onclick=updateCloudPassword;
   $('#cloudSyncNow').onclick=()=>syncCloud(true,true,true);
+  $('#cloudExportBackup').onclick=()=>exportFullBackup();
   $('#cloudSignOut').onclick=signOutCloud;
   $('#cloudLocateProblem').onclick=locateCloudProblem;
   $('#cloudSkipProblem').onclick=skipCloudProblem;
@@ -250,11 +265,11 @@ async function compressCloudImage(image){
   }catch{return original}finally{source?.close?.()}
 }
 async function uploadCloudImages(images){
-  let cloudImageTypes=new Map(),uploadedBytes=0,cursor=0,completed=0,firstError=null,stopped=false;
-  async function worker(){while(!stopped&&cursor<images.length){let index=cursor++,image=images[index],path=`${cloudUser.id}/${image.id}`,label=`图片“${image.name||index+1}”`;try{if(!image.blob||typeof image.blob.arrayBuffer!=='function'||!Number.isFinite(image.blob.size)||image.blob.size<=0)throw new Error(`${label}内容为空，请删除后重新添加`);cloudStatus(`正在处理图片 ${index+1}/${images.length}…`);let upload=await compressCloudImage(image),content=await cloudTimed(()=>upload.blob.arrayBuffer(),CLOUD_IMAGE_PROCESS_TIMEOUT,`${label}读取`);if(!content?.byteLength)throw new Error(`${label}内容为空，请删除后重新添加`);cloudStatus(`正在上传图片 ${completed+1}/${images.length}…`);await cloudOperation(()=>cloudClient.storage.from(CLOUD_IMAGE_BUCKET).upload(path,content,{upsert:true,contentType:upload.type}),`${label}上传`,{timeout:CLOUD_IMAGE_REQUEST_TIMEOUT,retries:1});cloudImageTypes.set(image.id,upload.type);uploadedBytes+=content.byteLength;completed++;cloudStatus(`已上传图片 ${completed}/${images.length}`)}catch(error){firstError=firstError||attachCloudImageContext(error,image);stopped=true}}}
+  let cloudImageTypes=new Map(),cloudImageSizes=new Map(),uploadedBytes=0,cursor=0,completed=0,firstError=null,stopped=false;
+  async function worker(){while(!stopped&&cursor<images.length){let index=cursor++,image=images[index],path=`${cloudUser.id}/${image.id}`,label=`图片“${image.name||index+1}”`;try{if(!image.blob||typeof image.blob.arrayBuffer!=='function'||!Number.isFinite(image.blob.size)||image.blob.size<=0)throw new Error(`${label}内容为空，请删除后重新添加`);cloudStatus(`正在处理图片 ${index+1}/${images.length}…`);let upload=await compressCloudImage(image),content=await cloudTimed(()=>upload.blob.arrayBuffer(),CLOUD_IMAGE_PROCESS_TIMEOUT,`${label}读取`);if(!content?.byteLength)throw new Error(`${label}内容为空，请删除后重新添加`);cloudStatus(`正在上传图片 ${completed+1}/${images.length}…`);await cloudOperation(()=>cloudClient.storage.from(CLOUD_IMAGE_BUCKET).upload(path,content,{upsert:true,contentType:upload.type}),`${label}上传`,{timeout:CLOUD_IMAGE_REQUEST_TIMEOUT,retries:1});cloudImageTypes.set(image.id,upload.type);cloudImageSizes.set(image.id,content.byteLength);uploadedBytes+=content.byteLength;completed++;cloudStatus(`已上传图片 ${completed}/${images.length}`)}catch(error){firstError=firstError||attachCloudImageContext(error,image);stopped=true}}}
   await Promise.all(Array.from({length:Math.min(CLOUD_IMAGE_CONCURRENCY,images.length)},()=>worker()));
   if(firstError)throw firstError;
-  return {cloudImageTypes,uploadedBytes};
+  return {cloudImageTypes,cloudImageSizes,uploadedBytes};
 }
 async function removeDeletedCloudImages(){
   let pending=cloudDeletions().filter(item=>item.imageIds?.length&&!item.imagesRemovedAt),paths=[...new Set(pending.flatMap(item=>item.imageIds.map(id=>`${cloudUser.id}/${id}`)))];
@@ -272,10 +287,12 @@ async function removeOrphanCloudImages(activeImages){
 
 async function downloadCloudImages(images){
   let existing=new Set(await allNoteImageIds()),pending=(images||[]).filter(meta=>!existing.has(meta.id)),completed=0;
+  let estimated=pending.reduce((sum,meta)=>sum+(Number(meta.size)||CLOUD_IMAGE_LIMIT),0);if(estimated)cloudRequireQuota(estimated);
   for(let meta of pending){
     let {data}=await cloudOperation(()=>cloudClient.storage.from(CLOUD_IMAGE_BUCKET).download(`${cloudUser.id}/${meta.id}`),`图片 ${meta.name||meta.id} 下载`,{timeout:CLOUD_IMAGE_REQUEST_TIMEOUT,retries:1});
     if(!data)throw new Error(`图片 ${meta.name||meta.id} 下载失败`);
     try{await restoreNoteImages([{...meta,blob:data}])}catch(error){let friendly=cloudFriendlyError(error);friendly.cloudImage=cloudImageContext(meta);throw friendly}
+    cloudRecordDownload(data.size||Number(meta.size)||CLOUD_IMAGE_LIMIT);
     completed++;cloudStatus(`正在下载图片 ${completed}/${pending.length}…`);
   }
   return completed;
@@ -293,8 +310,10 @@ async function pullCloudData(){
       return {found:true,changed:downloadedImages>0,downloadedImages,skippedPayload:true};
     }
   }
+  let estimatedPayload=Number(localStorage.getItem(CLOUD_LAST_PAYLOAD_BYTES_KEY)||0);if(estimatedPayload)cloudRequireQuota(estimatedPayload);
   let {data}=await cloudOperation(()=>cloudClient.from('phd_sync_data').select('payload,updated_at').eq('user_id',cloudUser.id).maybeSingle(),'读取云端更新');
   if(!data?.payload){clearCloudRemoteState({forget:true});return {found:false,changed:false}}
+  let payloadBytes=new Blob([JSON.stringify(data.payload)]).size;cloudRecordDownload(payloadBytes);localStorage.setItem(CLOUD_LAST_PAYLOAD_BYTES_KEY,String(payloadBytes));
   let remote=data.payload,deleted=saveCloudDeletions(keepRestoredItems([...cloudDeletions(),...(remote.deleted||[])]));
   rememberCloudRemotePayload(remote,data.updated_at||null);
   records=mergeCloudList(records,remote.records||[],'date');
@@ -326,9 +345,9 @@ async function pushCloudData(cleanOrphans=false){
   let localImageIds=allLocalImageIds.filter(id=>!skipped.has(id)),pendingIds=localImageIds.filter(id=>!cloudRemoteImageIds.has(id)),images=await noteImagesByIds(pendingIds);
   if(images.length!==pendingIds.length)throw new Error('本机图片索引不完整，请重新打开应用后再同步');
   let removedImages=await removeDeletedCloudImages();
-  let {cloudImageTypes,uploadedBytes}=await uploadCloudImages(images);
+  let {cloudImageTypes,cloudImageSizes,uploadedBytes}=await uploadCloudImages(images);
   let remoteImages=new Map((cloudRemotePayload?.images||cloudRemoteImageManifest||[]).map(image=>[image.id,image])),newImages=new Map(images.map(image=>[image.id,image]));
-  let imageManifest=localImageIds.map(id=>{let source=newImages.get(id)||remoteImages.get(id);if(!source)throw new Error(`图片 ${id} 的同步信息缺失`);return {id,noteId:source.noteId,name:source.name,type:cloudImageTypes.get(id)||cloudRemoteImageTypes.get(id)||source.type||source.blob?.type||'image/jpeg'}});
+  let imageManifest=localImageIds.map(id=>{let source=newImages.get(id)||remoteImages.get(id);if(!source)throw new Error(`图片 ${id} 的同步信息缺失`);return {id,noteId:source.noteId,name:source.name,type:cloudImageTypes.get(id)||cloudRemoteImageTypes.get(id)||source.type||source.blob?.type||'image/jpeg',size:cloudImageSizes.get(id)||Number(source.size)||Number(source.blob?.size)||0}});
   let payload=cloudSnapshot(imageManifest,skipped);
   let payloadChanged=!cloudPayloadMatchesRemote(payload),payloadBytes=0,removedOrphans=0;
   if(payloadChanged){cloudStatus(uploadedBytes?'正在保存记录…':'正在同步文字记录…');await saveCloudPayload(payload);payloadBytes=new Blob([JSON.stringify(payload)]).size}
@@ -338,7 +357,7 @@ async function pushCloudData(cleanOrphans=false){
 }
 
 async function syncCloud(pullFirst=false,queueIfBusy=false,manual=false){
-  if(!cloudClient||!cloudUser)return;
+  if(cloudRestoreImporting||!cloudClient||!cloudUser)return;
   if(cloudAutoSyncPaused&&!manual)return;
   if(manual)cloudAutoSyncPaused=false;
   if(cloudSyncing){if(queueIfBusy){cloudSyncQueued=true;cloudQueuedPullFirst=cloudQueuedPullFirst||pullFirst;cloudQueuedManual=cloudQueuedManual||manual;cloudStatus('当前同步结束后将继续保存新修改…')}return}
@@ -348,7 +367,8 @@ async function syncCloud(pullFirst=false,queueIfBusy=false,manual=false){
 
 window.scheduleCloudSync=()=>{
   watchCloudDeletes();
-  if(!cloudClient||!cloudUser||cloudAutoSyncPaused)return;
+  if(cloudRestoreImporting||!cloudClient||!cloudUser||cloudAutoSyncPaused)return;
+  if(cloudUsageInfo().remaining<=0){renderCloudQuota();cloudStatus('今日自动同步额度已用完，请导出完整备份包，在另一端合并导入。');return}
   clearTimeout(cloudTimer);cloudTimer=setTimeout(()=>syncCloud(true,true),1200);
 };
 
