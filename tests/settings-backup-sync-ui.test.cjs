@@ -13,13 +13,19 @@ const server=http.createServer((request,response)=>{const relative=decodeURIComp
   try{
     const page=await browser.newPage();
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`,{waitUntil:'networkidle'});
-    await page.waitForFunction(()=>window.refreshFullBackupSize&&document.querySelector('#cloudQuotaSummary'));
+    await page.waitForFunction(()=>window.refreshFullBackupSize&&window.syncActivity&&document.querySelector('#cloudQuotaSummary')&&document.querySelector('#cloudPauseToggle'));
     await page.click('#settings');
     await page.waitForFunction(()=>/当前完整备份包：\d/.test(document.querySelector('#fullBackupSize')?.textContent||''));
-    const result=await page.evaluate(()=>({size:document.querySelector('#fullBackupSize').textContent,quota:document.querySelector('#cloudQuotaSummary').textContent,manual:document.querySelector('#cloudExportBackup').textContent}));
+    const initiallyDisabled=await page.locator('#fullBackup').isDisabled();
+    await page.click('#cloudPauseToggle');
+    await page.waitForFunction(()=>window.syncActivity.pauseState().paused&&!document.querySelector('#fullBackup').disabled);
+    const result=await page.evaluate(()=>({size:document.querySelector('#fullBackupSize').textContent,quota:document.querySelector('#cloudQuotaSummary').textContent,manual:document.querySelector('#cloudExportBackup').textContent,pause:document.querySelector('#cloudPauseToggle').textContent,logs:window.syncActivity.logs()}));
     assert.match(result.size,/当前完整备份包：\d/);
     assert.match(result.quota,/今日两端合计/);
     assert.equal(result.manual,'导出完整备份包手动传输');
+    assert.equal(initiallyDisabled,true);
+    assert.equal(result.pause,'恢复自动同步');
+    assert.ok(result.logs.some(item=>item.mode==='pause'));
     console.log('SETTINGS_BACKUP_SYNC_UI_OK',result);
   }finally{await browser.close();server.close()}
 })().catch(error=>{console.error(error);server.close();process.exitCode=1});

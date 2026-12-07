@@ -1,7 +1,7 @@
 const CLOUD_CONFIG_KEY='phd-cloud-config',CLOUD_IMAGE_BUCKET='phd-note-images',CLOUD_IMAGE_MODE_KEY='phd-cloud-image-mode',CLOUD_EMAIL_KEY='phd-cloud-email',CLOUD_IMAGE_LIMIT=500*1024,CLOUD_DELETIONS_KEY='phd-cloud-deletions',CLOUD_RESTORE_PENDING_KEY='phd-cloud-restore-pending',CLOUD_CLEANUP_LAST_KEY='phd-cloud-cleanup-last',CLOUD_SKIPPED_IMAGES_KEY='phd-cloud-skipped-images',CLOUD_REMOTE_STATE_PREFIX='phd-cloud-remote-state:',CLOUD_CLEANUP_INTERVAL=7*24*60*60*1000,CLOUD_AUTO_SYNC_INTERVAL=15*60*1000,CLOUD_IMAGE_CONCURRENCY=2,CLOUD_REQUEST_TIMEOUT=30000,CLOUD_IMAGE_REQUEST_TIMEOUT=45000,CLOUD_IMAGE_PROCESS_TIMEOUT=15000,CLOUD_AUTO_MONTHLY_BUDGET=4*1000*1000*1000,CLOUD_AUTO_DEVICE_COUNT=2,CLOUD_BILLING_DAY=10,CLOUD_USAGE_KEY='phd-cloud-egress-usage-v1',CLOUD_LAST_PAYLOAD_BYTES_KEY='phd-cloud-last-payload-bytes';
 // Publishable key: this is intentionally public client configuration, not a secret.
 const CLOUD_DEFAULT_CONFIG=Object.freeze({url:'https://vyabmqgisuoiqvyzbpwf.supabase.co',key:'sb_publishable_mQFR2_NI6wrON63ccrysEQ_lYSUqWy7'});
-let cloudClient=null,cloudUser=null,cloudTimer=null,cloudSyncing=false,cloudSyncQueued=false,cloudQueuedPullFirst=false,cloudQueuedManual=false,cloudPasswordRecovery=false,cloudRestoreImporting=false,cloudRemoteImageIds=new Set(),cloudRemoteImageTypes=new Map(),cloudRemoteImageManifest=[],cloudRemotePayload=null,cloudRemoteUpdatedAt=null,cloudRemoteFingerprint='',cloudProblemImage=null,cloudAutoSyncPaused=false;
+let cloudClient=null,cloudUser=null,cloudTimer=null,cloudSyncing=false,cloudSyncQueued=false,cloudQueuedPullFirst=false,cloudQueuedManual=false,cloudPasswordRecovery=false,cloudRestoreImporting=false,cloudRemoteImageIds=new Set(),cloudRemoteImageTypes=new Map(),cloudRemoteImageManifest=[],cloudRemotePayload=null,cloudRemoteUpdatedAt=null,cloudRemoteFingerprint='',cloudProblemImage=null,cloudAutoSyncPaused=false,cloudTransferDownloaded=0;
 
 function cloudConfig(){return CLOUD_DEFAULT_CONFIG}
 function cloudImageMode(){return localStorage.getItem(CLOUD_IMAGE_MODE_KEY)||'compressed'}
@@ -20,7 +20,7 @@ function cloudBillingPeriod(now=new Date()){let start=new Date(now.getFullYear()
 function cloudUsageState(){let period=cloudBillingPeriod(),value;try{value=JSON.parse(localStorage.getItem(CLOUD_USAGE_KEY)||'{}')}catch{value={}}if(value.period!==period.key)value={period:period.key,days:{}};if(!value.days||typeof value.days!=='object')value.days={};return value}
 function saveCloudUsage(value){localStorage.setItem(CLOUD_USAGE_KEY,JSON.stringify(value));return value}
 function cloudUsageInfo(){let period=cloudBillingPeriod(),state=cloudUsageState(),today=cloudDateKey(),used=Math.max(0,Number(state.days[today])||0),daily=CLOUD_AUTO_MONTHLY_BUDGET/CLOUD_AUTO_DEVICE_COUNT/period.days,cycleUsed=Object.values(state.days).reduce((sum,value)=>sum+(Number(value)||0),0),deviceMonthly=CLOUD_AUTO_MONTHLY_BUDGET/CLOUD_AUTO_DEVICE_COUNT;return {period,state,today,used,daily,remaining:Math.max(0,daily-used),cycleUsed,deviceMonthly}}
-function cloudRecordDownload(bytes){bytes=Math.max(0,Number(bytes)||0);if(!bytes)return cloudUsageInfo();let info=cloudUsageInfo();info.state.days[info.today]=(Number(info.state.days[info.today])||0)+bytes;saveCloudUsage(info.state);renderCloudQuota();return cloudUsageInfo()}
+function cloudRecordDownload(bytes){bytes=Math.max(0,Number(bytes)||0);if(!bytes)return cloudUsageInfo();cloudTransferDownloaded+=bytes;let info=cloudUsageInfo();info.state.days[info.today]=(Number(info.state.days[info.today])||0)+bytes;saveCloudUsage(info.state);renderCloudQuota();return cloudUsageInfo()}
 function cloudQuotaError(required=0){let info=cloudUsageInfo(),error=new Error(`今日自动同步额度不足（剩余 ${cloudSizeText(info.remaining)}，待下载约 ${cloudSizeText(required)}）。请导出完整备份包，在另一端合并导入`);error.cloudQuota=true;return error}
 function cloudRequireQuota(bytes){let info=cloudUsageInfo();if(bytes>info.remaining)throw cloudQuotaError(bytes);return info}
 function renderCloudQuota(){let target=$('#cloudQuotaSummary');if(!target)return;let info=cloudUsageInfo(),cycleEnd=cloudDateKey(info.period.end),totalDaily=info.daily*CLOUD_AUTO_DEVICE_COUNT;target.textContent=`自动同步安全额度：4 GB/月（桌面与 iPhone 各分一半）；今日两端合计 ${cloudSizeText(totalDaily)}，本设备已用 ${cloudSizeText(info.used)} / ${cloudSizeText(info.daily)}；本周期至 ${cycleEnd}。达到额度后请使用完整备份包手动传输。`}
@@ -29,6 +29,18 @@ async function beginCloudRestoreImport(){clearTimeout(cloudTimer);cloudRestoreIm
 function endCloudRestoreImport(){cloudRestoreImporting=false;setTimeout(()=>window.scheduleCloudSync?.(),0)}
 window.beginCloudRestoreImport=beginCloudRestoreImport;
 window.endCloudRestoreImport=endCloudRestoreImport;
+const CLOUD_LOG_STATE_PREFIX='phd-sync-log-cloud-state:',CLOUD_LOG_TABLE='phd_sync_events',CLOUD_CONTROL_TABLE='phd_sync_control';
+function cloudLogStateKey(){return cloudUser?.id?`${CLOUD_LOG_STATE_PREFIX}${cloudUser.id}`:''}
+function cloudLogSignatures(){let key=cloudLogStateKey();try{return key?JSON.parse(localStorage.getItem(key)||'{}'): {}}catch{return {}}}
+function saveCloudLogSignatures(value){let key=cloudLogStateKey();if(key)localStorage.setItem(key,JSON.stringify(value||{}))}
+function cloudLogSignature(item){let value=JSON.stringify(item||{}),hash=2166136261;for(let index=0;index<value.length;index++)hash=Math.imul(hash^value.charCodeAt(index),16777619);return `${value.length}:${(hash>>>0).toString(36)}`}
+function cloudAuxMissing(error){return /relation .* does not exist|schema cache|42P01|PGRST205/i.test(String(error?.message||error||''))}
+async function flushCloudActivityLogs(){if(!cloudClient||!cloudUser||!window.syncActivity)return false;let signatures=cloudLogSignatures(),pending=window.syncActivity.logs().filter(item=>signatures[item.id]!==cloudLogSignature(item));window.syncActivity.setPendingCloudCount(pending.length);if(!pending.length)return true;try{let rows=pending.map(item=>({id:item.id,user_id:cloudUser.id,event:item,created_at:item.completedAt||item.updatedAt||new Date().toISOString()})),result=await cloudTimed(()=>cloudClient.from(CLOUD_LOG_TABLE).upsert(rows,{onConflict:'id'}),CLOUD_REQUEST_TIMEOUT,'上传操作日志');if(result?.error)throw result.error;for(let item of pending)signatures[item.id]=cloudLogSignature(item);saveCloudLogSignatures(signatures);window.syncActivity.setPendingCloudCount(0);return true}catch(error){window.syncActivity.setPendingCloudCount(pending.length);return false}}
+async function pullCloudActivityLogs(){if(!cloudClient||!cloudUser||!window.syncActivity)return;try{let result=await cloudTimed(()=>cloudClient.from(CLOUD_LOG_TABLE).select('event,created_at').eq('user_id',cloudUser.id).order('created_at',{ascending:false}).limit(200),CLOUD_REQUEST_TIMEOUT,'读取操作日志');if(result?.error)throw result.error;window.syncActivity.mergeLogs((result.data||[]).map(row=>row.event).filter(Boolean));let signatures=cloudLogSignatures();for(let item of result.data||[])if(item.event?.id)signatures[item.event.id]=cloudLogSignature(item.event);saveCloudLogSignatures(signatures);await flushCloudActivityLogs()}catch(error){if(!cloudAuxMissing(error))window.syncActivity.setPendingCloudCount(window.syncActivity.logs().length)}}
+async function pushCloudPauseState(state=window.syncActivity?.pauseState?.()){if(!cloudClient||!cloudUser||!state)return false;try{let result=await cloudTimed(()=>cloudClient.from(CLOUD_CONTROL_TABLE).upsert({user_id:cloudUser.id,paused:!!state.paused,device_id:state.deviceId||'',device_name:state.deviceName||'',reason:state.reason||'',updated_at:state.updatedAt},{onConflict:'user_id'}),CLOUD_REQUEST_TIMEOUT,'更新同步状态');if(result?.error)throw result.error;return true}catch{return false}}
+async function pullCloudPauseState(){if(!cloudClient||!cloudUser||!window.syncActivity)return window.syncActivity?.pauseState?.();let local=window.syncActivity.pauseState();try{let result=await cloudTimed(()=>cloudClient.from(CLOUD_CONTROL_TABLE).select('paused,device_id,device_name,reason,updated_at').eq('user_id',cloudUser.id).maybeSingle(),CLOUD_REQUEST_TIMEOUT,'读取同步状态');if(result?.error)throw result.error;let remote=result.data;if(remote&&Date.parse(remote.updated_at||0)>Date.parse(local.updatedAt||0)){local=window.syncActivity.setPauseLocal(remote.paused,{deviceId:remote.device_id,deviceName:remote.device_name,reason:remote.reason,updatedAt:remote.updated_at})}else if(!remote||Date.parse(local.updatedAt||0)>Date.parse(remote.updated_at||0))await pushCloudPauseState(local);return local}catch{return local}}
+async function setManualSyncPaused(paused,reason='manual'){if(!window.syncActivity)return;let state=window.syncActivity.setPauseLocal(paused,{reason});clearTimeout(cloudTimer);window.syncActivity.setManualBusy(paused&&cloudSyncing);window.syncActivity.record({mode:paused?'pause':'resume',status:'success',message:paused?'已允许手动导出和导入':'自动同步已恢复'});await pushCloudPauseState(state);if(!paused){cloudAutoSyncPaused=false;window.scheduleCloudSync?.()}else window.syncActivity.setManualBusy(cloudSyncing)}
+async function clearCloudActivityLogs(){if(!confirm('确定清空本账号的共享操作日志吗？'))return;try{if(cloudClient&&cloudUser){let result=await cloudTimed(()=>cloudClient.from(CLOUD_LOG_TABLE).delete().eq('user_id',cloudUser.id),CLOUD_REQUEST_TIMEOUT,'清空操作日志');if(result?.error)throw result.error}window.syncActivity?.saveLogs([]);saveCloudLogSignatures({})}catch(error){cloudStatus(`清空日志失败：${error.message}`)}}
 async function cloudTimed(task,timeout,label){let timer;try{return await Promise.race([Promise.resolve().then(task),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(`${label}超时，请检查网络后重试`)),timeout)})])}finally{clearTimeout(timer)}}
 function cloudQuotaFailure(error){let message=String(error?.message||error||'');return error?.name==='QuotaExceededError'||/quota|resource.*exhausted|usage.*limit|bandwidth.*limit|egress.*limit/i.test(message)}
 function cloudFriendlyError(error){if(!cloudQuotaFailure(error))return error instanceof Error?error:new Error(String(error||'未知错误'));let result=new Error('同步服务流量或本机存储额度已满，已暂停后台自动同步。请等待额度恢复或升级后，再点击“立即同步”。');result.cloudQuota=true;return result}
@@ -100,6 +112,7 @@ function renderCloudSettings(){
   $('#cloudStatus').textContent=recovering?'请设置新密码；完成后即可继续自动同步。':connected?`已登录 ${cloudUser.email}，记录会自动同步。`:'请输入邮箱和密码登录。';
   cloudTransferSize();
   renderCloudQuota();
+  window.syncActivity?.render?.();
 }
 
 function ensureCloudSettings(){
@@ -133,7 +146,7 @@ async function connectCloud(){
   localStorage.setItem(CLOUD_CONFIG_KEY,JSON.stringify({url,key}));
   saveDesktopSyncSettings();
   cloudClient=window.supabase.createClient(url,key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
-  cloudClient.auth.onAuthStateChange((event,session)=>{let previousUserId=cloudUser?.id;cloudUser=session?.user||null;if(cloudUser?.id&&cloudUser.id!==previousUserId)restoreCloudRemoteState();if(!cloudUser)clearCloudRemoteState();if(event==='PASSWORD_RECOVERY'&&cloudUser)cloudPasswordRecovery=true;if(event==='SIGNED_OUT'){cloudPasswordRecovery=false;cloudAutoSyncPaused=false}renderCloudSettings();if(cloudUser&&!cloudPasswordRecovery&&['INITIAL_SESSION','SIGNED_IN','USER_UPDATED'].includes(event))syncCloud(true)});
+  cloudClient.auth.onAuthStateChange((event,session)=>{let previousUserId=cloudUser?.id;cloudUser=session?.user||null;if(cloudUser?.id&&cloudUser.id!==previousUserId)restoreCloudRemoteState();if(!cloudUser)clearCloudRemoteState();if(event==='PASSWORD_RECOVERY'&&cloudUser)cloudPasswordRecovery=true;if(event==='SIGNED_OUT'){cloudPasswordRecovery=false;cloudAutoSyncPaused=false}renderCloudSettings();if(cloudUser&&!cloudPasswordRecovery&&['INITIAL_SESSION','SIGNED_IN','USER_UPDATED'].includes(event)){pullCloudActivityLogs();syncCloud(true)}});
   let {data:{session}}=await cloudClient.auth.getSession();cloudUser=session?.user||null;if(cloudUser)restoreCloudRemoteState();
   renderCloudSettings();
 }
@@ -206,7 +219,7 @@ async function passwordCloudLogin(register){
 
 async function signOutCloud(){
   if(cloudClient)await cloudClient.auth.signOut();
-  clearCloudRemoteState();cloudUser=null;cloudAutoSyncPaused=false;renderCloudSettings();cloudStatus('已退出登录。本机记录仍会保留。');
+  clearCloudRemoteState();cloudUser=null;cloudAutoSyncPaused=false;window.syncActivity?.setPendingCloudCount?.(window.syncActivity?.logs?.().length||0);renderCloudSettings();cloudStatus('已退出登录。本机记录仍会保留。');
 }
 
 function cloudSnapshot(images=[],skipped=new Set()){
@@ -361,13 +374,30 @@ async function syncCloud(pullFirst=false,queueIfBusy=false,manual=false){
   if(cloudAutoSyncPaused&&!manual)return;
   if(manual)cloudAutoSyncPaused=false;
   if(cloudSyncing){if(queueIfBusy){cloudSyncQueued=true;cloudQueuedPullFirst=cloudQueuedPullFirst||pullFirst;cloudQueuedManual=cloudQueuedManual||manual;cloudStatus('当前同步结束后将继续保存新修改…')}return}
-  cloudSyncing=true;setCloudProblem(null);cloudStatus('正在同步…');cloudTransferSize(null);
-  try{let restored=cloudRestorePending(),pulled={changed:false},pushed=null;for(let attempt=0;attempt<3;attempt++){if(pullFirst||attempt){cloudStatus(attempt?'检测到其他设备更新，正在重新合并…':'正在检查云端更新…');let nextPull=await pullCloudData();pulled.changed=pulled.changed||nextPull.changed}try{pushed=await pushCloudData(cloudCleanupDue());break}catch(error){if(!error.cloudConflict||attempt===2)throw error;await cloudWait(300*(attempt+1))}}if(!pushed?.verified)throw new Error('同步完整性校验未通过，请重试');if(restored){localStorage.removeItem(CLOUD_RESTORE_PENDING_KEY);refreshCloudDeleteWatch()}cloudTransferSize(pushed.bytes);cloudStatus(pulled.changed||pushed.changed?`已同步并校验：${new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}`:'数据已是最新（已校验）')}catch(error){let friendly=cloudFriendlyError(error);if(friendly.cloudQuota)cloudAutoSyncPaused=true;setCloudProblem(friendly.cloudImage||error.cloudImage);cloudStatus(`同步失败：${friendly.message}`)}finally{cloudSyncing=false;if(cloudSyncQueued){let nextPull=cloudQueuedPullFirst,nextManual=cloudQueuedManual;cloudSyncQueued=false;cloudQueuedPullFirst=false;cloudQueuedManual=false;setTimeout(()=>syncCloud(nextPull,false,nextManual),0)}}
+  let syncStarted=Date.now();cloudTransferDownloaded=0;cloudSyncing=true;setCloudProblem(null);cloudStatus('正在同步…');cloudTransferSize(null);
+  try{
+    let pause=await pullCloudPauseState();if(pause?.paused){cloudStatus(`自动同步已停止（由 ${pause.deviceName||'另一台设备'} 操作）。`);return}
+    let restored=cloudRestorePending(),pulled={changed:false},pushed=null;
+    for(let attempt=0;attempt<3;attempt++){if(pullFirst||attempt){cloudStatus(attempt?'检测到其他设备更新，正在重新合并…':'正在检查云端更新…');let nextPull=await pullCloudData();pulled.changed=pulled.changed||nextPull.changed}try{pushed=await pushCloudData(cloudCleanupDue());break}catch(error){if(!error.cloudConflict||attempt===2)throw error;await cloudWait(300*(attempt+1))}}
+    if(!pushed?.verified)throw new Error('同步完整性校验未通过，请重试');
+    if(restored){localStorage.removeItem(CLOUD_RESTORE_PENDING_KEY);refreshCloudDeleteWatch()}
+    cloudTransferSize(pushed.bytes);cloudStatus(pulled.changed||pushed.changed?`已同步并校验：${new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}`:'数据已是最新（已校验）');
+    window.syncActivity?.record?.({mode:'auto_sync',status:'success',downloadBytes:cloudTransferDownloaded,uploadBytes:pushed.bytes||0,durationMs:Date.now()-syncStarted,message:pulled.changed||pushed.changed?'数据已更新':'数据已是最新'});
+  }catch(error){
+    let friendly=cloudFriendlyError(error);if(friendly.cloudQuota){cloudAutoSyncPaused=true;await setManualSyncPaused(true,'quota')}
+    setCloudProblem(friendly.cloudImage||error.cloudImage);cloudStatus(`同步失败：${friendly.message}`);
+    window.syncActivity?.record?.({mode:'auto_sync',status:'failed',downloadBytes:cloudTransferDownloaded,durationMs:Date.now()-syncStarted,message:friendly.message});
+  }finally{
+    cloudSyncing=false;window.syncActivity?.setManualBusy?.(false);flushCloudActivityLogs();
+    if(cloudSyncQueued&&!window.syncActivity?.pauseState?.().paused){let nextPull=cloudQueuedPullFirst,nextManual=cloudQueuedManual;cloudSyncQueued=false;cloudQueuedPullFirst=false;cloudQueuedManual=false;setTimeout(()=>syncCloud(nextPull,false,nextManual),0)}
+    else if(window.syncActivity?.pauseState?.().paused){cloudSyncQueued=false;cloudQueuedPullFirst=false;cloudQueuedManual=false}
+  }
 }
 
 window.scheduleCloudSync=()=>{
   watchCloudDeletes();
   if(cloudRestoreImporting||!cloudClient||!cloudUser||cloudAutoSyncPaused)return;
+  if(window.syncActivity?.pauseState?.().paused)return;
   if(cloudUsageInfo().remaining<=0){renderCloudQuota();cloudStatus('今日自动同步额度已用完，请导出完整备份包，在另一端合并导入。');return}
   clearTimeout(cloudTimer);cloudTimer=setTimeout(()=>syncCloud(true,true),1200);
 };
@@ -379,8 +409,14 @@ if(window.supabase)startCloudClient();
 window.addEventListener('phd-supabase-ready',startCloudClient);
 async function restoreDesktopSyncSettings(){try{let saved=await window.phdDesktop?.loadSyncSettings?.();if(!saved)return;if(saved.email)localStorage.setItem(CLOUD_EMAIL_KEY,saved.email);if(saved.imageMode)localStorage.setItem(CLOUD_IMAGE_MODE_KEY,saved.imageMode);renderCloudSettings();if(!cloudClient)connectCloud()}catch{}}
 restoreDesktopSyncSettings();
+window.addEventListener('phd-sync-pause-toggle',()=>setManualSyncPaused(!window.syncActivity?.pauseState?.().paused));
+window.addEventListener('phd-sync-log-added',()=>flushCloudActivityLogs());
+window.addEventListener('phd-sync-log-clear',clearCloudActivityLogs);
+window.addEventListener('phd-sync-pause-changed',()=>window.syncActivity?.render?.());
 window.addEventListener('online',()=>syncCloud(true));
+window.addEventListener('online',()=>pullCloudActivityLogs());
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncCloud(true)});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)pullCloudActivityLogs()});
 setInterval(()=>syncCloud(true),CLOUD_AUTO_SYNC_INTERVAL);
 
 // iOS Safari can occasionally discard Local Storage while keeping IndexedDB.

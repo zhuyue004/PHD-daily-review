@@ -13,7 +13,7 @@ const server=http.createServer((request,response)=>{const relative=decodeURIComp
   try{
     const page=await browser.newPage();
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`,{waitUntil:'networkidle'});
-    await page.waitForFunction(()=>window.__styledXlsxReady&&window.JSZip&&window.getInsightPlansForSync&&window.getInsightSummariesForSync);
+    await page.waitForFunction(()=>window.__styledXlsxReady&&window.JSZip&&window.getInsightPlansForSync&&window.getInsightSummariesForSync&&window.syncActivity);
     const outcome=await page.evaluate(async()=>{
       const now='2026-09-20T08:00:00.000Z',date='2026-09-20',pixel=new Blob([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/cS8AAAAASUVORK5CYII='),character=>character.charCodeAt(0))],{type:'image/png'});
       records=[{id:'review-1',date,goals:'写作',goalChecks:[true],completed:'完成初稿',location:'江苏省',updatedAt:now}];save();
@@ -28,16 +28,18 @@ const server=http.createServer((request,response)=>{const relative=decodeURIComp
       localStorage.setItem('phd-quick-note-drafts',JSON.stringify({new:{text:'未保存的想法',updatedAt:now}}));
       localStorage.setItem('phd-diary-drafts',JSON.stringify({[date]:{text:'未保存的日记',updatedAt:now}}));
       localStorage.setItem('phd-observation-drafts',JSON.stringify({new:{title:'未保存的观察',text:'草稿',analysis:'草稿分析',updatedAt:now}}));
+      window.syncActivity.setPauseLocal(true,{deviceName:'测试桌面端',updatedAt:now});
+      window.syncActivity.record({id:'seed-sync-log',mode:'auto_sync',status:'success',completedAt:now,downloadBytes:1024});
       download=blob=>{window.__backupBlob=blob};
       await exportFullBackup();
       await refreshFullBackupSize();
       const displayedBackupSize=$('#fullBackupSize').textContent;
       const zip=await JSZip.loadAsync(window.__backupBlob),json=JSON.parse(await zip.file('backup.json').async('string'));
-      const before={records:json.records,notes:json.notes,diaries:json.diaries,observations:json.observations,plans:json.plans,summaries:json.summaries,drafts:json.drafts,imageCount:json.images.length,zipImages:json.images.every(meta=>!!zip.file(meta.path))};
+      const before={records:json.records,notes:json.notes,diaries:json.diaries,observations:json.observations,plans:json.plans,summaries:json.summaries,drafts:json.drafts,imageCount:json.images.length,zipImages:json.images.every(meta=>!!zip.file(meta.path)),backupId:json.backupId,syncLogs:json.syncLogs};
       window.confirm=()=>true;$('#restoreMode').value='replace';
       records=[];notes=[];diaries=[];observations=[];await clearNoteImages();localStorage.removeItem('phd-quick-note-drafts');localStorage.removeItem('phd-diary-drafts');localStorage.removeItem('phd-observation-drafts');
       await restoreFullBackup(new File([window.__backupBlob],'backup.zip',{type:'application/zip'}));
-      const after={records,notes,diaries,observations,plans:window.getInsightPlansForSync(),summaries:window.getInsightSummariesForSync(),drafts:{notes:noteDrafts(),diaries:diaryDrafts(),observations:observationDrafts()},imageCount:(await allNoteImages()).length};
+      const after={records,notes,diaries,observations,plans:window.getInsightPlansForSync(),summaries:window.getInsightSummariesForSync(),drafts:{notes:noteDrafts(),diaries:diaryDrafts(),observations:observationDrafts()},imageCount:(await allNoteImages()).length,syncLogs:window.syncActivity.logs()};
       notes[0]={...notes[0],text:'较新的本机内容',updatedAt:'2026-09-21T08:00:00.000Z'};saveNotes();$('#restoreMode').value='merge';await restoreFullBackup(new File([window.__backupBlob],'backup.zip',{type:'application/zip'}));const newerLocalPreserved=notes[0].text;
       const damaged=await JSZip.loadAsync(window.__backupBlob);damaged.remove(json.images[0].path);const damagedBlob=await damaged.generateAsync({type:'blob'});let error='';
       try{await restoreFullBackup(new File([damagedBlob],'damaged.zip',{type:'application/zip'}))}catch(problem){error=problem.message}
@@ -59,10 +61,14 @@ const server=http.createServer((request,response)=>{const relative=decodeURIComp
     assert.strictEqual(outcome.before.drafts.observations.new.analysis,'草稿分析');
     assert.strictEqual(outcome.before.imageCount,2);
     assert.ok(outcome.before.zipImages);
+    assert.ok(outcome.before.backupId);
+    assert.ok(outcome.before.syncLogs.some(item=>item.id==='seed-sync-log'));
     assert.match(outcome.displayedBackupSize,/当前完整备份包：\d/);
     assert.strictEqual(outcome.after.records[0].goalChecks[0],true);
     assert.strictEqual(outcome.after.observations[0].analysis,'可能与风有关。');
     assert.strictEqual(outcome.after.imageCount,2);
+    assert.ok(outcome.after.syncLogs.some(item=>item.id==='seed-sync-log'));
+    assert.ok(outcome.after.syncLogs.some(item=>item.mode==='manual_import'&&item.backupId===outcome.before.backupId));
     assert.strictEqual(outcome.newerLocalPreserved,'较新的本机内容');
     assert.strictEqual(outcome.after.drafts.notes.new.text,'未保存的想法');
     assert.strictEqual(outcome.after.drafts.diaries['2026-09-20'].text,'未保存的日记');

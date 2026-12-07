@@ -8,7 +8,7 @@ test('about card opens the complete recorded changelog for the current version',
   await expect(page.locator('#aboutApp')).toContainText('1.2.47');
   await page.locator('#aboutApp').click();
   await expect(page.locator('#changelogModal')).toBeVisible();
-  await expect(page.locator('#changelogModal')).toContainText('版本 1.2.47');
+  await expect(page.locator('#changelogModal')).toContainText('版本 1.2.49');
   await expect(page.locator('#changelogModal')).toContainText('版本 1.2.4');
   await expect(page.locator('#changelogModal')).toContainText('插入引用');
   await expect(page.locator('.changelog-entry')).toHaveCount(await page.evaluate(()=>window.PHD_CHANGELOG.length));
