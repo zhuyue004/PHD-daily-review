@@ -8,10 +8,9 @@ const {chromium}=require('playwright');
   try{
     const page=await browser.newPage();
     await page.goto(pathToFileURL(path.resolve(__dirname,'../index.html')).href);
-    await page.waitForFunction(()=>!!window.JSZip&&window.__styledXlsxReady===true&&window.syncActivity);
+    await page.waitForFunction(()=>!!window.JSZip&&window.__styledXlsxReady===true);
     const result=await page.evaluate(async()=>{
       records=[];notes=[{id:'note-1',date:'2026-09-20',createdAt:'2026-09-20T10:00:00Z',text:'测试备份',images:['image-1']}];diaries=[];observations=[];
-      window.syncActivity.setPauseLocal(true,{deviceName:'测试端'});
       const good={id:'image-1',noteId:'note-1',name:'good.jpg',type:'image/jpeg',blob:new Blob(['image-data'],{type:'image/jpeg'})};
       const orphan={id:'orphan',noteId:'deleted-note',name:'empty.jpg',type:'image/jpeg',blob:new Blob([])};
       let alerts=[],downloaded;
