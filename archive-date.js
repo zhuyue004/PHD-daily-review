@@ -48,7 +48,7 @@ noteModal.addEventListener('click',event=>{if(event.target===noteModal)resetArch
 
 const originalInsights=insights;
 const insightGroups=[['completed','本周推进','暂未记录完成的工作。'],['solved','已打通的问题','暂未记录已解决问题。'],['unsolved','仍待推进','暂未记录未解决问题。'],['blockers','反复出现的卡点','暂未记录难点或卡点。'],['tomorrow','下周行动重点','暂未记录后续计划。']];
-const insightState=()=>JSON.parse(localStorage.getItem('phd-insight-summary-edits')||'{}');
+const insightState=()=>window.phdDataStore.get('phd-insight-summary-edits',{});
 const summaryStamp=value=>Number.isFinite(Date.parse(value||''))?Date.parse(value):0;
 const summaryGroupKeys=insightGroups.map(group=>group[0]);
 function mergeInsightSummaryGroup(local={},remote={}){
@@ -64,7 +64,7 @@ function mergeInsightSummaryState(local={},remote={}){
     for(let key of summaryGroupKeys)if(left[key]||right[key])entry[key]=mergeInsightSummaryGroup(left[key],right[key]);merged[period]=entry;
   }return merged;
 }
-function setInsightSummaryState(value,{sync=false}={}){localStorage.setItem('phd-insight-summary-edits',JSON.stringify(value||{}));if(sync)window.scheduleCloudSync?.()}
+function setInsightSummaryState(value,{sync=false}={}){window.phdDataStore.set('phd-insight-summary-edits',value||{}).catch(window.reportDataSaveError);if(sync)window.scheduleCloudSync?.()}
 function saveInsightState(value){
   let previous=insightState(),next=value||{},now=new Date().toISOString(),changed=false;
   for(let [period,entry] of Object.entries(next)){let before=previous[period]||{},touched=entry.carryoverApplied!==before.carryoverApplied;
@@ -278,7 +278,7 @@ if(window.phdDesktop){
   // The Supabase browser SDK is bundled with the app so syncing never needs
   // to fetch executable code from a third-party CDN at runtime.
   let planScript=document.createElement('script');planScript.src='insight-plans.js';planScript.async=false;document.body.append(planScript);
-  let sync=document.createElement('script');sync.src='sync-ui.js?v=202612110948';sync.async=false;document.body.append(sync);
+let sync=document.createElement('script');sync.src='sync-ui.js?v=202612111600';sync.async=false;document.body.append(sync);
   let loading=null;
   window.loadSupabaseSdk=()=>{
     if(window.supabase)return Promise.resolve(window.supabase);

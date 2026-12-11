@@ -42,11 +42,12 @@ function cloudStamp(item){return new Date(item?.updatedAt||item?.createdAt||0).g
 function cloudItemSignature(item){return JSON.stringify(stableCloudValue(item||{}))}
 function mergeCloudList(local,remote,key){let output=new Map(local.map(item=>[item[key],item]));for(let item of remote||[]){let existing=output.get(item[key]);if(!existing){output.set(item[key],item);continue}let remoteStamp=cloudStamp(item),localStamp=cloudStamp(existing);if(remoteStamp>localStamp){output.set(item[key],item);continue}if(remoteStamp===localStamp){let remoteValue=cloudItemSignature(item),localValue=cloudItemSignature(existing);if(remoteValue!==localValue&&(remoteValue.length>localValue.length||(remoteValue.length===localValue.length&&remoteValue>localValue)))output.set(item[key],item)}}return [...output.values()]}
 function mergeCloudObservations(local,remote){let merged=mergeCloudList(local,remote,'id'),originals=new Map();for(let item of [...(local||[]),...(remote||[])]){if(typeof item.originalText!=='string')continue;let current=originals.get(item.id);if(!current||item.originalSource==='first-save'&&current.originalSource!=='first-save')originals.set(item.id,item)}return merged.map(item=>{let original=originals.get(item.id);return original?{...item,originalText:original.originalText,originalSource:original.originalSource}:item})}
-function cloudStoredList(key){try{let value=JSON.parse(localStorage.getItem(key)||'[]');return Array.isArray(value)?value:[]}catch{return []}}
+function cloudStoredList(key){let value=window.phdDataStore.get(key,[]);return Array.isArray(value)?value:[]}
 function cloudReferences(){return window.getReferencesForSync?.()||cloudStoredList('phd-reference-library')}
 function cloudManuscripts(){return window.getManuscriptsForSync?.()||cloudStoredList('phd-manuscripts')}
-function applyCloudReferences(items){if(window.applyReferencesFromCloud)window.applyReferencesFromCloud(items);else localStorage.setItem('phd-reference-library',JSON.stringify(items))}
-function applyCloudManuscripts(items){if(window.applyManuscriptsFromCloud)window.applyManuscriptsFromCloud(items);else localStorage.setItem('phd-manuscripts',JSON.stringify(items))}
+function applyCloudReferences(items){if(window.applyReferencesFromCloud)window.applyReferencesFromCloud(items);else window.phdDataStore.set('phd-reference-library',items).catch(window.reportDataSaveError)}
+function applyCloudManuscripts(items){if(window.applyManuscriptsFromCloud)window.applyManuscriptsFromCloud(items);else window.phdDataStore.set('phd-manuscripts',items).catch(window.reportDataSaveError)}
+async function persistCloudCoreData(){let values={'phd-review-records':records,'phd-quick-notes':notes,'phd-diary-records':diaries,'phd-observation-records':observations};if(!window.phdDataStore)throw new Error('IndexedDB 数据存储尚未就绪');return window.phdDataStore.setMany(values)}
 function cloudDeletions(){try{return JSON.parse(localStorage.getItem(CLOUD_DELETIONS_KEY)||'[]').filter(item=>item?.kind&&item?.id)}catch{return []}}
 function cloudSkippedImages(){try{return new Set(JSON.parse(localStorage.getItem(CLOUD_SKIPPED_IMAGES_KEY)||'[]').filter(Boolean))}catch{return new Set()}}
 function saveCloudSkippedImages(ids){let values=[...new Set(ids||[])];if(values.length)localStorage.setItem(CLOUD_SKIPPED_IMAGES_KEY,JSON.stringify(values));else localStorage.removeItem(CLOUD_SKIPPED_IMAGES_KEY);return new Set(values)}
@@ -341,7 +342,7 @@ async function applyCloudParts(rows){
   let deleted=cloudDeletions();if(values.has('deleted'))deleted=saveCloudDeletions(keepRestoredItems([...deleted,...(values.get('deleted')||[])]));
   if(values.has('images')){cloudRemoteImageManifest=[...(values.get('images')||[])];cloudRemoteImageIds=new Set(cloudRemoteImageManifest.map(image=>image.id));cloudRemoteImageTypes=new Map(cloudRemoteImageManifest.map(image=>[image.id,image.type]))}
   await applyCloudDeletions(deleted);if(typeof ensureNoteSerials==='function')ensureNoteSerials();
-  localStorage.setItem('phd-review-records',JSON.stringify(records));localStorage.setItem('phd-quick-notes',JSON.stringify(notes));localStorage.setItem('phd-diary-records',JSON.stringify(diaries));localStorage.setItem('phd-observation-records',JSON.stringify(observations));refreshCloudDeleteWatch();return deleted;
+  await persistCloudCoreData();refreshCloudDeleteWatch();return deleted;
 }
 
 async function pullCloudParts(){
@@ -388,10 +389,7 @@ async function pullLegacyCloudData(){
   if(remote.summaries)window.mergeInsightSummariesFromCloud?.(remote.summaries);
   await applyCloudDeletions(deleted);
   if(typeof ensureNoteSerials==='function')ensureNoteSerials();
-  localStorage.setItem('phd-review-records',JSON.stringify(records));
-  localStorage.setItem('phd-quick-notes',JSON.stringify(notes));
-  localStorage.setItem('phd-diary-records',JSON.stringify(diaries));
-  localStorage.setItem('phd-observation-records',JSON.stringify(observations));
+  await persistCloudCoreData();
   refreshCloudDeleteWatch();
   let deletedIds=deletionSet(deleted);
   let downloadedImages=await downloadCloudImages((remote.images||[]).filter(image=>!deletedIds.has(`note:${image.noteId}`)&&!deletedIds.has(`diary:${image.noteId}`)));

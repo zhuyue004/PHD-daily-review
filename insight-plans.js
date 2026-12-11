@@ -9,14 +9,14 @@ function normalizeInsightPlans(value){
   }));
   return {week:clean('week'),month:clean('month')};
 }
-let insightPlans=normalizeInsightPlans(JSON.parse(localStorage.getItem(INSIGHT_PLANS_KEY)||'{}'));
-function saveInsightPlans(){localStorage.setItem(INSIGHT_PLANS_KEY,JSON.stringify(insightPlans));window.scheduleCloudSync?.()}
+let insightPlans=normalizeInsightPlans(window.phdDataStore.get(INSIGHT_PLANS_KEY,{}));
+function saveInsightPlans(){window.phdDataStore.set(INSIGHT_PLANS_KEY,insightPlans).catch(window.reportDataSaveError);window.scheduleCloudSync?.()}
 function mergeInsightPlans(local,remote){
   let left=normalizeInsightPlans(local),right=normalizeInsightPlans(remote),merged={week:{},month:{}};
   for(let kind of ['week','month'])for(let key of new Set([...Object.keys(left[kind]),...Object.keys(right[kind])])){let a=left[kind][key],b=right[kind][key];merged[kind][key]=!a?b:!b?a:(Date.parse(b.updatedAt||0)>Date.parse(a.updatedAt||0)?b:a)}
   return normalizeInsightPlans(merged);
 }
-function setInsightPlans(value,{sync=true}={}){insightPlans=normalizeInsightPlans(value);localStorage.setItem(INSIGHT_PLANS_KEY,JSON.stringify(insightPlans));if(sync)window.scheduleCloudSync?.()}
+function setInsightPlans(value,{sync=true}={}){insightPlans=normalizeInsightPlans(value);window.phdDataStore.set(INSIGHT_PLANS_KEY,insightPlans).catch(window.reportDataSaveError);if(sync)window.scheduleCloudSync?.()}
 window.getInsightPlansForSync=()=>normalizeInsightPlans(insightPlans);
 // Applying a cloud snapshot is not a new local edit. Keep it silent so a
 // completed pull cannot schedule another pull forever.

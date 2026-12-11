@@ -33,8 +33,8 @@ test('iPhone reference library can create, search and reopen an entry',async({pa
   expect(await page.locator('.reference-core-section p').evaluate(node=>({paddingLeft:getComputedStyle(node).paddingLeft,textAlign:getComputedStyle(node).textAlign}))).toEqual(expect.objectContaining({textAlign:'justify'}));
   await expect(page.locator('#editReference')).toHaveCount(0);
   await expect(page.locator('#deleteReference')).toHaveCount(0);
-  await expect(page.evaluate(()=>JSON.parse(localStorage.getItem('phd-reference-library')).length)).resolves.toBe(1);
-  await expect(page.evaluate(()=>JSON.parse(localStorage.getItem('phd-reference-library'))[0].referenceNumber)).resolves.toBe('REF-0001');
+  await expect(page.evaluate(()=>window.phdDataStore.get('phd-reference-library',[]).length)).resolves.toBe(1);
+  await expect(page.evaluate(()=>window.phdDataStore.get('phd-reference-library',[])[0].referenceNumber)).resolves.toBe('REF-0001');
 });
 
 test('reference library sorts permanent reference numbers in both directions',async({page})=>{
@@ -98,7 +98,7 @@ test('reference library removes evidence UI while preserving original paper fiel
   await expect(page.locator('.reference-detail')).toContainText('主要结论');
   await expect(page.locator('.reference-detail')).toContainText('对我的课题有什么用');
   await expect(page.locator('.reference-detail')).toContainText('适用范围或局限');
-  const saved=await page.evaluate(()=>window.getReferencesForBackup()[0]);
+  await page.waitForFunction(()=>window.getReferencesForBackup);const saved=await page.evaluate(()=>window.getReferencesForBackup()[0]);
   expect(saved).toEqual(expect.objectContaining({institutions:'Original University',journal:'Original Journal',methods:'主要方法',findings:'主要结论',relevance:'对我的课题有什么用',limitations:'适用范围或局限'}));
   expect(saved.primaryTheme).toBeUndefined();
   expect(saved.progressLevel).toBeUndefined();
@@ -107,7 +107,7 @@ test('reference library removes evidence UI while preserving original paper fiel
 test('existing references receive permanent unique numbers and deleted numbers are not reused',async({page})=>{
   await page.addInitScript(()=>{localStorage.clear();localStorage.setItem('phd-reference-library',JSON.stringify([{id:'old-a',title:'Older',summary:'A',createdAt:'2026-01-01T00:00:00Z'},{id:'old-b',title:'Newer',summary:'B',createdAt:'2026-01-02T00:00:00Z'}]))});
   await page.goto(`file:///${path.resolve(__dirname,'..','index.html').replaceAll('\\','/')}`);
-  expect(await page.evaluate(()=>window.getReferencesForBackup().map(item=>item.referenceNumber))).toEqual(['REF-0001','REF-0002']);
+  await page.waitForFunction(()=>window.getReferencesForBackup);expect(await page.evaluate(()=>window.getReferencesForBackup().map(item=>item.referenceNumber))).toEqual(['REF-0001','REF-0002']);
   await page.evaluate(()=>window.applyReferencesFromCloud([{id:'old-a',referenceNumber:'REF-0001',title:'Older',summary:'A',createdAt:'2026-01-01T00:00:00Z'}]));
   await page.getByRole('button',{name:'档案'}).click();
   await page.getByRole('button',{name:'参考文献'}).click();
@@ -169,12 +169,12 @@ test('existing reference edits autosave after a pause and flush when closed',asy
 
   await page.locator('#referenceForm [name="authors"]').fill('New author');
   await expect(page.locator('.reference-autosave-status')).toContainText('已自动保存',{timeout:2500});
-  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('phd-reference-library'))[0].authors)).toBe('New author');
+  expect(await page.evaluate(()=>window.phdDataStore.get('phd-reference-library',[])[0].authors)).toBe('New author');
 
   await page.locator('#referenceForm [name="methods"]').fill('Saved immediately on close');
   await page.locator('#closeReferenceEditor').click();
   await expect(page.locator('#referenceEditorModal')).toHaveClass(/hidden/);
-  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('phd-reference-library'))[0].methods)).toBe('Saved immediately on close');
+  expect(await page.evaluate(()=>window.phdDataStore.get('phd-reference-library',[])[0].methods)).toBe('Saved immediately on close');
 
   await page.locator('.reference-card').click({button:'right'});
   await page.locator('#desktopNoteMenu [data-action="edit"]').click();
@@ -192,9 +192,9 @@ test('new references still require the Save button',async({page})=>{
   await page.locator('#referenceForm [name="title"]').fill('New manual reference');
   await page.locator('#referenceForm [name="summary"]').fill('A complete summary');
   await page.waitForTimeout(900);
-  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('phd-reference-library')||'[]').length)).toBe(0);
+  expect(await page.evaluate(()=>window.phdDataStore.get('phd-reference-library',[]).length)).toBe(0);
   await page.locator('#referenceForm').getByRole('button',{name:'保存'}).click();
-  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('phd-reference-library')).length)).toBe(1);
+  expect(await page.evaluate(()=>window.phdDataStore.get('phd-reference-library',[]).length)).toBe(1);
 });
 
 test('English reference titles can show a Chinese translated title while Chinese titles do not',async({page})=>{

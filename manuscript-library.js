@@ -7,8 +7,8 @@ let items=load(),editingId='',editingCreatedAt='',editingCitations=[],saveTimer=
 function uid(){return crypto.randomUUID?.()||`${Date.now()}-${Math.random().toString(16).slice(2)}`}
 function escape(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function normalize(item){return {id:item?.id||uid(),title:String(item?.title||''),category:categories.includes(item?.category)?item.category:'研究思路',status:statuses.includes(item?.status)?item.status:'构思中',content:String(item?.content||''),citations:Array.isArray(item?.citations)?item.citations.map(entry=>({referenceId:String(entry?.referenceId||''),number:Number(entry?.number)||0,addedAt:entry?.addedAt||item?.updatedAt||new Date().toISOString()})).filter(entry=>entry.referenceId):[],createdAt:item?.createdAt||new Date().toISOString(),updatedAt:item?.updatedAt||item?.createdAt||new Date().toISOString()}}
-function load(){try{let value=JSON.parse(localStorage.getItem(KEY)||'[]');return Array.isArray(value)?value.map(normalize):[]}catch{return []}}
-function save(sync=true){localStorage.setItem(KEY,JSON.stringify(items));window.desktopDataChanged?.('manuscripts');if(sync)window.scheduleCloudSync?.()}
+function load(){try{let value=window.phdDataStore.get(KEY,[]);return Array.isArray(value)?value.map(normalize):[]}catch{return []}}
+function save(sync=true){window.phdDataStore.set(KEY,items).catch(window.reportDataSaveError);window.desktopDataChanged?.('manuscripts');if(sync)window.scheduleCloudSync?.()}
 function count(value){return String(value||'').replace(/\s/g,'').length}
 function updated(value){let date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):''}
 function excerpt(value){return String(value||'').replace(/^#{1,3}\s+/gm,'').replace(/[>*_`|]/g,'').replace(/\s+/g,' ').trim().slice(0,180)}

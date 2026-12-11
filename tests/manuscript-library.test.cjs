@@ -42,7 +42,7 @@ test('iPhone can create, reopen, export and delete a manuscript',async({page})=>
   await expect(page.locator('#manuscriptForm [name="content"]')).toHaveValue(/Thompson et al\., 2012/);
   await expect(page.locator('#manuscriptWordCount')).toContainText('字');
   await page.locator('#manuscriptForm').getByRole('button',{name:'保存'}).click();
-  await expect(page.evaluate(()=>JSON.parse(localStorage.getItem('phd-manuscripts'))[0].citations[0].referenceId)).resolves.toBe('ref-cite');
+  await expect(page.evaluate(()=>window.phdDataStore.get('phd-manuscripts',[])[0].citations[0].referenceId)).resolves.toBe('ref-cite');
   await expect(page.locator('.manuscript-card')).toHaveCount(1);
   await expect(page.locator('.manuscript-card')).toContainText('复杂场地模型文献综述');
   await page.locator('.manuscript-card').click();
@@ -71,7 +71,7 @@ test('iPhone can create, reopen, export and delete a manuscript',async({page})=>
 test('manuscripts participate in backup and Excel data sources',async({page})=>{
   await page.addInitScript(()=>localStorage.setItem('phd-manuscripts',JSON.stringify([{id:'m1',title:'备份文稿',category:'小论文',status:'初稿',content:'正文内容',createdAt:'2026-10-22T00:00:00.000Z',updatedAt:'2026-10-22T01:00:00.000Z'}])));
   await page.goto(url);
-  await expect(page.evaluate(()=>window.getManuscriptsForBackup().length)).resolves.toBe(1);
+  await page.waitForFunction(()=>window.getManuscriptsForBackup);await expect(page.evaluate(()=>window.getManuscriptsForBackup().length)).resolves.toBe(1);
   await expect(page.evaluate(()=>window.manuscriptExportRows()[0]['文稿标题'])).resolves.toBe('备份文稿');
 });
 
@@ -150,11 +150,11 @@ test('existing manuscript edits autosave and closing refreshes the manuscript li
   await expect(page.locator('#manuscriptSaveState')).toContainText('自动保存');
   await page.locator('#manuscriptForm [name="content"]').fill('自动保存后的正文');
   await expect(page.locator('#manuscriptSaveState')).toContainText('已自动保存',{timeout:2500});
-  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('phd-manuscripts'))[0].content)).toBe('自动保存后的正文');
+  expect(await page.evaluate(()=>window.phdDataStore.get('phd-manuscripts',[])[0].content)).toBe('自动保存后的正文');
 
   await page.locator('#manuscriptForm [name="title"]').fill('关闭时保存并刷新');
   await page.locator('#closeManuscriptEditor').click();
   await expect(page.locator('#manuscriptEditorModal')).toHaveClass(/hidden/);
   await expect(page.locator('.manuscript-card')).toContainText('关闭时保存并刷新');
-  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('phd-manuscripts'))[0].title)).toBe('关闭时保存并刷新');
+  expect(await page.evaluate(()=>window.phdDataStore.get('phd-manuscripts',[])[0].title)).toBe('关闭时保存并刷新');
 });

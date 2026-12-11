@@ -25,9 +25,7 @@ const server=http.createServer((request,response)=>{const relative=decodeURIComp
       window.restoreInsightPlans(plans,'replace',now);
       const summaries={'week:2026-09-14':{updatedAt:now,completed:{added:[{id:'summary-1',text:'写完提纲',updatedAt:now}],removed:[],changes:{},updatedAt:now}}};
       window.restoreInsightSummaries(summaries,'replace',now);
-      localStorage.setItem('phd-quick-note-drafts',JSON.stringify({new:{text:'未保存的想法',updatedAt:now}}));
-      localStorage.setItem('phd-diary-drafts',JSON.stringify({[date]:{text:'未保存的日记',updatedAt:now}}));
-      localStorage.setItem('phd-observation-drafts',JSON.stringify({new:{title:'未保存的观察',text:'草稿',analysis:'草稿分析',updatedAt:now}}));
+      await window.phdDataStore.setMany({'phd-quick-note-drafts':{new:{text:'未保存的想法',updatedAt:now}},'phd-diary-drafts':{[date]:{text:'未保存的日记',updatedAt:now}},'phd-observation-drafts':{new:{title:'未保存的观察',text:'草稿',analysis:'草稿分析',updatedAt:now}}});noteDraftCache=undefined;
       download=blob=>{window.__backupBlob=blob};
       await exportFullBackup();
       await refreshFullBackupSize();
@@ -35,7 +33,7 @@ const server=http.createServer((request,response)=>{const relative=decodeURIComp
       const zip=await JSZip.loadAsync(window.__backupBlob),json=JSON.parse(await zip.file('backup.json').async('string'));
       const before={records:json.records,notes:json.notes,diaries:json.diaries,observations:json.observations,plans:json.plans,summaries:json.summaries,drafts:json.drafts,imageCount:json.images.length,zipImages:json.images.every(meta=>!!zip.file(meta.path)),hasSyncLogs:Object.hasOwn(json,'syncLogs'),hasBackupId:Object.hasOwn(json,'backupId')};
       window.confirm=()=>true;$('#restoreMode').value='replace';
-      records=[];notes=[];diaries=[];observations=[];await clearNoteImages();localStorage.removeItem('phd-quick-note-drafts');localStorage.removeItem('phd-diary-drafts');localStorage.removeItem('phd-observation-drafts');
+      records=[];notes=[];diaries=[];observations=[];await clearNoteImages();await window.phdDataStore.setMany({'phd-quick-note-drafts':{},'phd-diary-drafts':{},'phd-observation-drafts':{}});noteDraftCache=undefined;
       await restoreFullBackup(new File([window.__backupBlob],'backup.zip',{type:'application/zip'}));
       const after={records,notes,diaries,observations,plans:window.getInsightPlansForSync(),summaries:window.getInsightSummariesForSync(),drafts:{notes:noteDrafts(),diaries:diaryDrafts(),observations:observationDrafts()},imageCount:(await allNoteImages()).length};
       notes[0]={...notes[0],text:'较新的本机内容',updatedAt:'2026-09-21T08:00:00.000Z'};saveNotes();$('#restoreMode').value='merge';await restoreFullBackup(new File([window.__backupBlob],'backup.zip',{type:'application/zip'}));const newerLocalPreserved=notes[0].text;

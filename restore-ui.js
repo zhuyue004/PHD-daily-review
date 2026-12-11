@@ -28,6 +28,7 @@ function importNotes(value,date,times){
 
 async function restoreExcel(file){
   if(!file)return;
+  let previous=null;
   try{
     if(!window.XLSX)throw new Error('Excel 组件未加载，请联网后重试。');
     let book=XLSX.read(await file.arrayBuffer(),{type:'array'}),sheet=book.Sheets['每日复盘']||book.Sheets[book.SheetNames[0]],rows=XLSX.utils.sheet_to_json(sheet,{defval:''}).map(joinExcelContinuationCells);
@@ -65,6 +66,7 @@ async function restoreExcel(file){
     if(!imported.length&&!importedNotes.length&&!importedDiaries.length&&!importedObservations.length)throw new Error('未识别到“日迹”记录，请确认选择了导出的 Excel。');
     let mode=$('#restoreMode').value,word=mode==='replace'?'完全恢复会清空本机现有记录，确定继续吗？':'合并恢复会用 Excel 中相同日期的内容覆盖本机对应内容，确定继续吗？';
     if(!confirm(word))return;
+    await window.phdDataStore.flush();previous=window.phdDataStore.snapshot(['phd-review-records','phd-quick-notes','phd-diary-records','phd-observation-records']);
     if(mode==='replace'){records=imported;notes=importedNotes;diaries=importedDiaries;if(hasObservationSheet)observations=importedObservations}
     else{
       let map=new Map(records.map(r=>[r.date,r]));
@@ -83,8 +85,8 @@ async function restoreExcel(file){
       for(let item of importedObservations){let old=observationMap.get(item.id);observationMap.set(item.id,{...old,...item,...(old?.originalText!==undefined&&item.originalText===undefined?{originalText:old.originalText,originalSource:old.originalSource}:{})});}
       observations=[...observationMap.values()];
     }
-    window.markCloudRestorePending?.();localStorage.setItem('phd-cloud-restore-pending',restoredAt);save();saveNotes();saveDiaries();saveObservations();page('home');restoreStatus(`恢复完成：${imported.length} 天复盘，${importedNotes.length} 条随手记，${importedDiaries.length} 篇日记，${importedObservations.length} 篇写作记录。${!hasObservationSheet?'旧版 Excel 不含写作记录，已保留本机写作记录。':''}Excel 不含图片和草稿；完整还原请使用完整备份包。下一次同步会优先保留本次恢复的数据。${mode==='merge'&&!importedNotes.length?' 未识别到随手记时已保留本机随手记。':''}${mode==='merge'&&!importedDiaries.length?' 未识别到日记时已保留本机日记。':''}`);
-  }catch(error){restoreStatus(`恢复失败：${error.message}`)}
+    save();saveNotes();saveDiaries();saveObservations();await window.phdDataStore.flush();window.markCloudRestorePending?.();localStorage.setItem('phd-cloud-restore-pending',restoredAt);page('home');restoreStatus(`恢复完成：${imported.length} 天复盘，${importedNotes.length} 条随手记，${importedDiaries.length} 篇日记，${importedObservations.length} 篇写作记录。${!hasObservationSheet?'旧版 Excel 不含写作记录，已保留本机写作记录。':''}Excel 不含图片和草稿；完整还原请使用完整备份包。下一次同步会优先保留本次恢复的数据。${mode==='merge'&&!importedNotes.length?' 未识别到随手记时已保留本机随手记。':''}${mode==='merge'&&!importedDiaries.length?' 未识别到日记时已保留本机日记。':''}`);
+  }catch(error){if(previous){records=previous['phd-review-records']||[];notes=previous['phd-quick-notes']||[];diaries=previous['phd-diary-records']||[];observations=previous['phd-observation-records']||[];await window.phdDataStore.setMany(previous).catch(()=>{})}restoreStatus(`恢复失败：${error.message}${previous?'（已自动恢复导入前的数据）':''}`)}
 }
 
 $('#restoreExcel').onclick=()=>$('#restoreFile').click();

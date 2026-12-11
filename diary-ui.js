@@ -1,4 +1,4 @@
-let diaries=JSON.parse(localStorage.getItem('phd-diary-records')||'[]');
+let diaries=window.phdDataStore.get('phd-diary-records',[]);
 const INDENT='　　';
 const diaryNumbered=line=>/^(?:\d{1,3}[.．](?=\s)|\d{1,3}、|[一二三四五六七八九十百]+、|[（(](?:\d{1,3}|[一二三四五六七八九十百]+)[）)]|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳])/.test(String(line||'').trim());
 const indentDiary=text=>(text||'').split(/\r?\n/).map(line=>line.trim()?`${INDENT}${line.trim().replace(/^　　/,'')}`:'').join('\n');
@@ -11,16 +11,16 @@ function quoteForToday(dateKey=day()){
   if(new Date(year,1,29).getMonth()===1&&month>1)index--;
   return PHD_QUOTES[index%PHD_QUOTES.length];
 }
-const saveDiaries=()=>{localStorage.setItem('phd-diary-records',JSON.stringify(diaries));window.desktopDataChanged?.('diaries');window.scheduleCloudSync?.()};
+const saveDiaries=()=>{window.phdDataStore.set('phd-diary-records',diaries).catch(window.reportDataSaveError);window.desktopDataChanged?.('diaries');window.scheduleCloudSync?.()};
 const DIARY_DRAFTS_KEY='phd-diary-drafts';
 let diaryDraftTimer;
 let diaryDraftStatusTimer;
 function showDiaryDraftStatus(text,settled=false){let status=$('#diaryDraftStatus');if(!status){status=document.createElement('p');status.id='diaryDraftStatus';status.className='local-draft-status';$('#diaryInput').insertAdjacentElement('afterend',status)}clearTimeout(diaryDraftStatusTimer);status.textContent=text;status.classList.toggle('settled',settled);if(settled)diaryDraftStatusTimer=setTimeout(()=>{status.textContent=''},1600)}
-function diaryDrafts(){try{return JSON.parse(localStorage.getItem(DIARY_DRAFTS_KEY)||'{}')}catch{return {}}}
+function diaryDrafts(){return window.phdDataStore.get(DIARY_DRAFTS_KEY,{})}
 function diaryDraftFor(date=diaryEditingDate){return diaryDrafts()[date]}
-function saveDiaryDraftNow(){let input=$('#diaryInput');if(!input)return;let drafts=diaryDrafts();drafts[diaryEditingDate]={text:input.value,updatedAt:new Date().toISOString()};localStorage.setItem(DIARY_DRAFTS_KEY,JSON.stringify(drafts));showDiaryDraftStatus('草稿已保存到本机',true)}
+function saveDiaryDraftNow(){let input=$('#diaryInput');if(!input)return;let drafts=diaryDrafts();drafts[diaryEditingDate]={text:input.value,updatedAt:new Date().toISOString()};window.phdDataStore.set(DIARY_DRAFTS_KEY,drafts).catch(window.reportDataSaveError);showDiaryDraftStatus('草稿已保存到本机',true)}
 function queueDiaryDraft(){clearTimeout(diaryDraftTimer);showDiaryDraftStatus('正在自动保存本地…');diaryDraftTimer=setTimeout(saveDiaryDraftNow,350)}
-function clearDiaryDraft(date=diaryEditingDate){clearTimeout(diaryDraftTimer);let drafts=diaryDrafts();if(!(date in drafts))return;delete drafts[date];localStorage.setItem(DIARY_DRAFTS_KEY,JSON.stringify(drafts))}
+function clearDiaryDraft(date=diaryEditingDate){clearTimeout(diaryDraftTimer);let drafts=diaryDrafts();if(!(date in drafts))return;delete drafts[date];window.phdDataStore.set(DIARY_DRAFTS_KEY,drafts).catch(window.reportDataSaveError)}
 const basePage=page;
 page=id=>{basePage(id);if(id==='diary')renderDiary()};
 let diaryHistoryDate=day(),diaryEditingDate=day();

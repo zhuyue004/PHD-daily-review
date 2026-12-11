@@ -1,10 +1,11 @@
 let imageDbConnection;
 const imageDb=()=>{
   if(!imageDbConnection)imageDbConnection=new Promise((resolve,reject)=>{
-    let request=indexedDB.open('phd-daily-images',2);
+    let request=indexedDB.open('phd-daily-images',3);
     request.onupgradeneeded=()=>{
       let db=request.result,store=db.objectStoreNames.contains('images')?request.transaction.objectStore('images'):db.createObjectStore('images',{keyPath:'id'});
       if(!store.indexNames.contains('byNoteId'))store.createIndex('byNoteId','noteId',{unique:false});
+      if(!db.objectStoreNames.contains('restore-staging'))db.createObjectStore('restore-staging',{keyPath:'id'});
     };
     request.onsuccess=()=>{let db=request.result;db.onversionchange=()=>{db.close();imageDbConnection=null};resolve(db)};
     request.onerror=()=>{imageDbConnection=null;reject(request.error)};
@@ -13,6 +14,7 @@ const imageDb=()=>{
   return imageDbConnection;
 };
 const imageRequest=request=>new Promise((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)});
+const imageTransaction=transaction=>new Promise((resolve,reject)=>{transaction.oncomplete=resolve;transaction.onabort=()=>reject(transaction.error||new Error('图片数据库事务已取消'));transaction.onerror=()=>reject(transaction.error||new Error('图片数据库写入失败'))});
 const imageExtension=file=>file.name?.split('.').pop()?.toLowerCase()||file.type?.split('/').pop()?.replace('jpeg','jpg')||'jpg';
 const imageStamp=date=>{let d=new Date(date),p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`};
 async function compressImageForStorage(file){
@@ -35,6 +37,29 @@ async function deleteNoteImages(noteIds){if(!noteIds?.length)return;let db=await
 async function deleteNoteImage(imageId){if(!imageId)return;let db=await imageDb();await imageRequest(db.transaction('images','readwrite').objectStore('images').delete(imageId))}
 async function clearNoteImages(){let db=await imageDb();await imageRequest(db.transaction('images','readwrite').objectStore('images').clear())}
 async function restoreNoteImages(images){let db=await imageDb();for(let image of images)await imageRequest(db.transaction('images','readwrite').objectStore('images').put(image))}
+async function clearRestoreImageStaging(){let db=await imageDb(),transaction=db.transaction('restore-staging','readwrite');transaction.objectStore('restore-staging').clear();await imageTransaction(transaction)}
+async function stageBackupImages(zip,manifest,onProgress){
+  let db=await imageDb(),compressed=0,totalBytes=0;await clearRestoreImageStaging();
+  try{
+    for(let [index,meta] of (manifest||[]).entries()){
+      let entry=zip.file(meta.path);if(!entry)throw new Error(`备份包缺少图片：${meta.name||meta.id}`);
+      let source=await entry.async('blob');if(!source.size)throw new Error(`备份包中的图片为空：${meta.name||meta.id}`);
+      let type=meta.type||source.type||'image/jpeg',file=new File([source],meta.name||`${meta.id}.jpg`,{type}),result=await compressImageForStorage(file),blob=result.file?.slice?result.file.slice(0,result.file.size,result.file.type):result.file;
+      if(!result.keptOriginal)compressed++;totalBytes+=blob.size;
+      let transaction=db.transaction('restore-staging','readwrite');transaction.objectStore('restore-staging').put({...meta,type:blob.type||type,blob});await imageTransaction(transaction);
+      onProgress?.(index+1,manifest.length,blob.size);
+      source=null;file=null;blob=null;
+    }
+    return {count:(manifest||[]).length,compressed,totalBytes};
+  }catch(error){await clearRestoreImageStaging().catch(()=>{});throw error}
+}
+async function commitStagedBackupImages(mode){
+  let db=await imageDb(),transaction=db.transaction(['images','restore-staging'],'readwrite'),images=transaction.objectStore('images'),staging=transaction.objectStore('restore-staging');
+  if(mode==='replace')images.clear();
+  staging.openCursor().onsuccess=event=>{let cursor=event.target.result;if(!cursor)return;images.put(cursor.value);cursor.continue()};
+  await imageTransaction(transaction);
+  await clearRestoreImageStaging();
+}
 async function saveDiaryImages(diaryId,files,createdAt=new Date()){let db=await imageDb(),ids=[],originals=0,stamp=imageStamp(createdAt);for(let [index,source] of [...files].entries()){let result=await compressImageForStorage(source),file=result.file;if(result.keptOriginal)originals++;let id=crypto.randomUUID(),suffix=files.length>1?`_${index+1}`:'',name=`日记${stamp}${suffix}.${imageExtension(file)}`,blob=file?.slice?file.slice(0,file.size,file.type):file;await imageRequest(db.transaction('images','readwrite').objectStore('images').put({id,noteId:diaryId,name,type:file.type||'image/jpeg',blob}));ids.push(id)}notifyOriginalImages(originals);return ids}
 async function getDiaryImages(diaryId){return getNoteImages(diaryId)}
 async function deleteDiaryImages(diaryIds){return deleteNoteImages(diaryIds)}

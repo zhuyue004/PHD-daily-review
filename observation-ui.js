@@ -1,9 +1,9 @@
-let observations=JSON.parse(localStorage.getItem('phd-observation-records')||'[]');
+let observations=window.phdDataStore.get('phd-observation-records',[]);
 const observationDraftKey='phd-observation-drafts';
 const observationSortKey='phd-observation-sort';
 let observationEditingId=null,observationDraftTimer=null,observationStatusTimer=null,observationFilterDate=null,observationPickerMonth=new Date();
-const saveObservations=()=>{localStorage.setItem('phd-observation-records',JSON.stringify(observations));window.desktopDataChanged?.('observations');if($('#diary').classList.contains('observation-mode'))updateObservationHeader();window.scheduleCloudSync?.()};
-const observationDrafts=()=>{try{return JSON.parse(localStorage.getItem(observationDraftKey)||'{}')}catch{return {}}};
+const saveObservations=()=>{window.phdDataStore.set('phd-observation-records',observations).catch(window.reportDataSaveError);window.desktopDataChanged?.('observations');if($('#diary').classList.contains('observation-mode'))updateObservationHeader();window.scheduleCloudSync?.()};
+const observationDrafts=()=>window.phdDataStore.get(observationDraftKey,{});
 const observationWords=text=>[...(text||'').replace(/\s/g,'')].length;
 function chineseChapterNumber(value){
   if(/^\d+$/.test(value))return Number(value);
@@ -58,7 +58,7 @@ function saveObservationDraftNow(){
   const drafts=observationDrafts(),key=observationEditorKey();
   const entry=observations.find(item=>item.id===observationEditingId);
   drafts[key]={date:entry?.date||day(),title:$('#observationTitle').value,text:$('#observationText').value,analysis:$('#observationAnalysis').value,place:entry?.place||'',updatedAt:new Date().toISOString()};
-  localStorage.setItem(observationDraftKey,JSON.stringify(drafts));showObservationDraftStatus('草稿已保存到本机',true);
+window.phdDataStore.set(observationDraftKey,drafts).catch(window.reportDataSaveError);showObservationDraftStatus('草稿已保存到本机',true);
 }
 function queueObservationDraft(){
   clearTimeout(observationDraftTimer);showObservationDraftStatus('正在自动保存本地…');
@@ -66,7 +66,7 @@ function queueObservationDraft(){
   $('#observationWordCount').textContent=`已写 ${observationWords($('#observationText').value)} 字`;
 }
 function clearObservationDraft(key=observationEditorKey()){
-  clearTimeout(observationDraftTimer);const drafts=observationDrafts();delete drafts[key];localStorage.setItem(observationDraftKey,JSON.stringify(drafts));
+clearTimeout(observationDraftTimer);const drafts=observationDrafts();delete drafts[key];window.phdDataStore.set(observationDraftKey,drafts).catch(window.reportDataSaveError);
 }
 function openObservationEditor(entry=null){
   observationEditingId=entry?.id||null;

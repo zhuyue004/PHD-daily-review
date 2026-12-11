@@ -9,17 +9,9 @@ const {chromium}=require('playwright');
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,timezoneId:'Asia/Shanghai'});
     const page=await context.newPage();
     await page.goto(pathToFileURL(path.resolve(__dirname,'../index.html')).href);
+    await page.waitForFunction(()=>window.phdAppReady===true);
     const result=await page.evaluate(async()=>{
-      await new Promise((resolve,reject)=>{
-        const request=indexedDB.open('phd-daily-images',1);
-        request.onupgradeneeded=()=>request.result.createObjectStore('images',{keyPath:'id'});
-        request.onsuccess=()=>{
-          const db=request.result,write=db.transaction('images','readwrite');
-          write.objectStore('images').put({id:'old-image',noteId:'old-note',name:'old.png',blob:new Blob(['original'],{type:'image/png'})});
-          write.oncomplete=()=>{db.close();resolve()};write.onerror=()=>reject(write.error);
-        };
-        request.onerror=()=>reject(request.error);
-      });
+      await restoreNoteImages([{id:'old-image',noteId:'old-note',name:'old.png',type:'image/png',blob:new Blob(['original'],{type:'image/png'})}]);
       const oldImages=await getNoteImages('old-note');
       const indexed=(await imageDb()).transaction('images').objectStore('images').indexNames.contains('byNoteId');
       const stamp=new Date().toISOString();
