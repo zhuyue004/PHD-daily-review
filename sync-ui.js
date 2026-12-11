@@ -1,7 +1,7 @@
-const CLOUD_CONFIG_KEY='phd-cloud-config',CLOUD_IMAGE_BUCKET='phd-note-images',CLOUD_IMAGE_MODE_KEY='phd-cloud-image-mode',CLOUD_EMAIL_KEY='phd-cloud-email',CLOUD_IMAGE_LIMIT=500*1024,CLOUD_DELETIONS_KEY='phd-cloud-deletions',CLOUD_RESTORE_PENDING_KEY='phd-cloud-restore-pending',CLOUD_CLEANUP_LAST_KEY='phd-cloud-cleanup-last',CLOUD_SKIPPED_IMAGES_KEY='phd-cloud-skipped-images',CLOUD_REMOTE_STATE_PREFIX='phd-cloud-remote-state:',CLOUD_CLEANUP_INTERVAL=7*24*60*60*1000,CLOUD_AUTO_SYNC_INTERVAL=15*60*1000,CLOUD_IMAGE_CONCURRENCY=2,CLOUD_REQUEST_TIMEOUT=30000,CLOUD_IMAGE_REQUEST_TIMEOUT=45000,CLOUD_IMAGE_PROCESS_TIMEOUT=15000,CLOUD_AUTO_MONTHLY_BUDGET=4*1000*1000*1000,CLOUD_AUTO_DEVICE_COUNT=2,CLOUD_BILLING_DAY=10,CLOUD_USAGE_KEY='phd-cloud-egress-usage-v1',CLOUD_LAST_PAYLOAD_BYTES_KEY='phd-cloud-last-payload-bytes';
+const CLOUD_CONFIG_KEY='phd-cloud-config',CLOUD_IMAGE_BUCKET='phd-note-images',CLOUD_PARTS_TABLE='phd_sync_parts',CLOUD_SYNC_PARTS=['records','notes','diaries','observations','references','manuscripts','plans','summaries','deleted','images'],CLOUD_IMAGE_MODE_KEY='phd-cloud-image-mode',CLOUD_EMAIL_KEY='phd-cloud-email',CLOUD_IMAGE_LIMIT=500*1024,CLOUD_DELETIONS_KEY='phd-cloud-deletions',CLOUD_RESTORE_PENDING_KEY='phd-cloud-restore-pending',CLOUD_CLEANUP_LAST_KEY='phd-cloud-cleanup-last',CLOUD_SKIPPED_IMAGES_KEY='phd-cloud-skipped-images',CLOUD_REMOTE_STATE_PREFIX='phd-cloud-remote-state:',CLOUD_CLEANUP_INTERVAL=7*24*60*60*1000,CLOUD_AUTO_SYNC_INTERVAL=15*60*1000,CLOUD_IMAGE_CONCURRENCY=2,CLOUD_REQUEST_TIMEOUT=30000,CLOUD_PAYLOAD_REQUEST_TIMEOUT=120000,CLOUD_IMAGE_REQUEST_TIMEOUT=45000,CLOUD_IMAGE_PROCESS_TIMEOUT=15000,CLOUD_AUTO_MONTHLY_BUDGET=4*1000*1000*1000,CLOUD_AUTO_DEVICE_COUNT=2,CLOUD_BILLING_DAY=10,CLOUD_USAGE_KEY='phd-cloud-egress-usage-v1',CLOUD_LAST_PAYLOAD_BYTES_KEY='phd-cloud-last-payload-bytes';
 // Publishable key: this is intentionally public client configuration, not a secret.
 const CLOUD_DEFAULT_CONFIG=Object.freeze({url:'https://vyabmqgisuoiqvyzbpwf.supabase.co',key:'sb_publishable_mQFR2_NI6wrON63ccrysEQ_lYSUqWy7'});
-let cloudClient=null,cloudUser=null,cloudTimer=null,cloudSyncing=false,cloudSyncQueued=false,cloudQueuedPullFirst=false,cloudQueuedManual=false,cloudPasswordRecovery=false,cloudRestoreImporting=false,cloudRemoteImageIds=new Set(),cloudRemoteImageTypes=new Map(),cloudRemoteImageManifest=[],cloudRemotePayload=null,cloudRemoteUpdatedAt=null,cloudRemoteFingerprint='',cloudProblemImage=null,cloudAutoSyncPaused=false,cloudTransferDownloaded=0;
+let cloudClient=null,cloudUser=null,cloudTimer=null,cloudSyncing=false,cloudSyncQueued=false,cloudQueuedPullFirst=false,cloudQueuedManual=false,cloudPasswordRecovery=false,cloudRestoreImporting=false,cloudRemoteImageIds=new Set(),cloudRemoteImageTypes=new Map(),cloudRemoteImageManifest=[],cloudRemotePayload=null,cloudRemoteUpdatedAt=null,cloudRemoteFingerprint='',cloudRemoteParts=new Map(),cloudPartsAvailable=null,cloudProblemImage=null,cloudAutoSyncPaused=false,cloudTransferDownloaded=0;
 
 function cloudConfig(){return CLOUD_DEFAULT_CONFIG}
 function cloudImageMode(){return localStorage.getItem(CLOUD_IMAGE_MODE_KEY)||'compressed'}
@@ -29,7 +29,8 @@ async function beginCloudRestoreImport(){clearTimeout(cloudTimer);cloudRestoreIm
 function endCloudRestoreImport(){cloudRestoreImporting=false;setTimeout(()=>window.scheduleCloudSync?.(),0)}
 window.beginCloudRestoreImport=beginCloudRestoreImport;
 window.endCloudRestoreImport=endCloudRestoreImport;
-async function cloudTimed(task,timeout,label){let timer;try{return await Promise.race([Promise.resolve().then(task),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(`${label}超时，请检查网络后重试`)),timeout)})])}finally{clearTimeout(timer)}}
+async function cloudTimed(task,timeout,label){let timer,timedOut=false,controller=new AbortController(),message=`${label}超时，请检查网络后重试`;try{return await Promise.race([Promise.resolve().then(()=>task(controller.signal)).catch(error=>{if(timedOut)throw new Error(message);throw error}),new Promise((_,reject)=>{timer=setTimeout(()=>{timedOut=true;controller.abort();reject(new Error(message))},timeout)})])}finally{clearTimeout(timer)}}
+function cloudAbortable(query,signal){return signal&&typeof query?.abortSignal==='function'?query.abortSignal(signal):query}
 function cloudQuotaFailure(error){let message=String(error?.message||error||'');return error?.name==='QuotaExceededError'||/quota|resource.*exhausted|usage.*limit|bandwidth.*limit|egress.*limit/i.test(message)}
 function cloudFriendlyError(error){if(!cloudQuotaFailure(error))return error instanceof Error?error:new Error(String(error||'未知错误'));let result=new Error('同步服务流量或本机存储额度已满，已暂停后台自动同步。请等待额度恢复或升级后，再点击“立即同步”。');result.cloudQuota=true;return result}
 async function cloudOperation(task,label,{timeout=CLOUD_REQUEST_TIMEOUT,retries=1}={}){let lastError;for(let attempt=0;attempt<=retries;attempt++){try{let result=await cloudTimed(task,timeout,label);if(result?.error)throw result.error;return result}catch(error){lastError=error;if(cloudQuotaFailure(error))throw cloudFriendlyError(error);if(attempt<retries){cloudStatus(`${label}未完成，正在重试…`);await cloudWait(500*(attempt+1))}}}let message=lastError?.message||String(lastError||'未知错误'),result=new Error(message.startsWith(label)?message:`${label}失败：${message}`);if(lastError?.cloudImage)result.cloudImage=lastError.cloudImage;throw result}
@@ -219,10 +220,14 @@ function cloudComparablePayload(payload){if(!payload)return null;let sorted=(ite
 function cloudPayloadSignature(payload){return payload?JSON.stringify(stableCloudValue(cloudComparablePayload(payload))):''}
 function cloudPayloadEqual(left,right){return !!left&&!!right&&cloudPayloadSignature(left)===cloudPayloadSignature(right)}
 function cloudPayloadFingerprint(payload){let value=cloudPayloadSignature(payload),first=2166136261,second=5381;for(let index=0;index<value.length;index++){let code=value.charCodeAt(index);first=Math.imul(first^code,16777619);second=Math.imul(second,33)^code}return `${value.length}:${(first>>>0).toString(36)}:${(second>>>0).toString(36)}`}
+function cloudValueFingerprint(value){let text=JSON.stringify(stableCloudValue(value)),first=2166136261,second=5381;for(let index=0;index<text.length;index++){let code=text.charCodeAt(index);first=Math.imul(first^code,16777619);second=Math.imul(second,33)^code}return `${text.length}:${(first>>>0).toString(36)}:${(second>>>0).toString(36)}`}
+function cloudPayloadParts(payload){return Object.fromEntries(CLOUD_SYNC_PARTS.map(part=>[part,payload?.[part]??(['plans','summaries'].includes(part)?{}:[])]))}
+function cloudPartsMatch(parts){return CLOUD_SYNC_PARTS.every(part=>cloudRemoteParts.get(part)?.hash===cloudValueFingerprint(parts[part]))}
+function cloudPartsMissing(error){let message=String(error?.message||error||'');return error?.code==='42P01'||error?.code==='PGRST205'||/phd_sync_parts.*(not found|does not exist|schema cache)|relation.*phd_sync_parts/i.test(message)}
 function cloudRemoteStateKey(){return cloudUser?.id?`${CLOUD_REMOTE_STATE_PREFIX}${cloudUser.id}`:''}
-function persistCloudRemoteState(){let key=cloudRemoteStateKey();if(!key)return;let state={updatedAt:cloudRemoteUpdatedAt||'',fingerprint:cloudRemoteFingerprint||'',images:cloudRemoteImageManifest||[]};try{localStorage.setItem(key,JSON.stringify(state))}catch{}}
-function restoreCloudRemoteState(){let key=cloudRemoteStateKey(),state=null;try{state=key?JSON.parse(localStorage.getItem(key)||'null'):null}catch{}cloudRemoteUpdatedAt=state?.updatedAt||null;cloudRemoteFingerprint=state?.fingerprint||'';cloudRemoteImageManifest=Array.isArray(state?.images)?state.images:[];cloudRemoteImageIds=new Set(cloudRemoteImageManifest.map(image=>image.id));cloudRemoteImageTypes=new Map(cloudRemoteImageManifest.map(image=>[image.id,image.type]));cloudRemotePayload=null}
-function clearCloudRemoteState({forget=false}={}){let key=cloudRemoteStateKey();if(forget&&key)localStorage.removeItem(key);cloudRemoteUpdatedAt=null;cloudRemoteFingerprint='';cloudRemoteImageManifest=[];cloudRemoteImageIds.clear();cloudRemoteImageTypes.clear();cloudRemotePayload=null}
+function persistCloudRemoteState(){let key=cloudRemoteStateKey();if(!key)return;let state={updatedAt:cloudRemoteUpdatedAt||'',fingerprint:cloudRemoteFingerprint||'',images:cloudRemoteImageManifest||[],parts:[...cloudRemoteParts.entries()]};try{localStorage.setItem(key,JSON.stringify(state))}catch{}}
+function restoreCloudRemoteState(){let key=cloudRemoteStateKey(),state=null;try{state=key?JSON.parse(localStorage.getItem(key)||'null'):null}catch{}cloudRemoteUpdatedAt=state?.updatedAt||null;cloudRemoteFingerprint=state?.fingerprint||'';cloudRemoteImageManifest=Array.isArray(state?.images)?state.images:[];cloudRemoteImageIds=new Set(cloudRemoteImageManifest.map(image=>image.id));cloudRemoteImageTypes=new Map(cloudRemoteImageManifest.map(image=>[image.id,image.type]));cloudRemoteParts=new Map(Array.isArray(state?.parts)?state.parts:[]);cloudRemotePayload=null}
+function clearCloudRemoteState({forget=false}={}){let key=cloudRemoteStateKey();if(forget&&key)localStorage.removeItem(key);cloudRemoteUpdatedAt=null;cloudRemoteFingerprint='';cloudRemoteImageManifest=[];cloudRemoteImageIds.clear();cloudRemoteImageTypes.clear();cloudRemoteParts.clear();cloudRemotePayload=null}
 function rememberCloudRemotePayload(payload,updatedAt){cloudRemotePayload=payload||null;cloudRemoteUpdatedAt=updatedAt||null;cloudRemoteFingerprint=payload?cloudPayloadFingerprint(payload):'';cloudRemoteImageManifest=[...(payload?.images||[])];cloudRemoteImageIds=new Set(cloudRemoteImageManifest.map(image=>image.id));cloudRemoteImageTypes=new Map(cloudRemoteImageManifest.map(image=>[image.id,image.type]));persistCloudRemoteState()}
 function cloudPayloadMatchesRemote(payload){return cloudRemotePayload?cloudPayloadEqual(payload,cloudRemotePayload):!!cloudRemoteFingerprint&&cloudPayloadFingerprint(payload)===cloudRemoteFingerprint}
 function cloudLocalSignature(){return cloudPayloadSignature({version:2,records,notes,diaries,observations,references:cloudReferences(),manuscripts:cloudManuscripts(),plans:window.getInsightPlansForSync?.()||{},summaries:window.getInsightSummariesForSync?.()||{},deleted:cloudDeletions(),images:[]})}
@@ -298,7 +303,64 @@ async function downloadCloudImages(images){
   return completed;
 }
 
+function rememberCloudParts(rows){
+  cloudRemoteParts=new Map((rows||[]).map(row=>[row.part,{hash:row.content_hash,updatedAt:row.updated_at,size:Number(row.size_bytes)||0}]));
+  let newest=[...cloudRemoteParts.values()].map(item=>item.updatedAt).filter(Boolean).sort().at(-1);if(newest)cloudRemoteUpdatedAt=newest;
+  persistCloudRemoteState();
+}
+
+async function listCloudParts(){
+  let {data}=await cloudOperation(()=>cloudClient.from(CLOUD_PARTS_TABLE).select('part,content_hash,updated_at,size_bytes').eq('user_id',cloudUser.id),'检查增量同步清单');
+  cloudPartsAvailable=true;return data||[];
+}
+
+async function saveCloudPart(part,payload){
+  let contentHash=cloudValueFingerprint(payload),updatedAt=new Date().toISOString(),text=JSON.stringify(payload),sizeBytes=new Blob([text]).size,row={payload,content_hash:contentHash,updated_at:updatedAt,size_bytes:sizeBytes},known=cloudRemoteParts.get(part),result;
+  if(known?.updatedAt){
+    result=await cloudOperation(()=>cloudClient.from(CLOUD_PARTS_TABLE).update(row).eq('user_id',cloudUser.id).eq('part',part).eq('updated_at',known.updatedAt).select('content_hash,updated_at,size_bytes').maybeSingle(),`保存${cloudPartLabel(part)}`);
+    if(!result.data)throw cloudConflictError();
+  }else{
+    try{result=await cloudOperation(()=>cloudClient.from(CLOUD_PARTS_TABLE).insert({user_id:cloudUser.id,part,...row}).select('content_hash,updated_at,size_bytes').maybeSingle(),`创建${cloudPartLabel(part)}`,{retries:0})}catch(error){if(error.cloudConflict||/duplicate|unique|23505/i.test(error.message))throw cloudConflictError();throw error}
+    if(!result.data)throw cloudConflictError();
+  }
+  cloudRemoteParts.set(part,{hash:result.data.content_hash||contentHash,updatedAt:result.data.updated_at||updatedAt,size:Number(result.data.size_bytes)||sizeBytes});cloudRemoteUpdatedAt=result.data.updated_at||updatedAt;persistCloudRemoteState();return sizeBytes;
+}
+
+function cloudPartLabel(part){return ({records:'复盘',notes:'随手记',diaries:'日记',observations:'洞见',references:'参考文献',manuscripts:'文稿',plans:'计划',summaries:'总结',deleted:'删除记录',images:'图片清单'})[part]||part}
+
+async function applyCloudParts(rows){
+  let values=new Map((rows||[]).map(row=>[row.part,row.payload]));
+  if(values.has('records'))records=mergeCloudList(records,values.get('records')||[],'date');
+  if(values.has('notes'))notes=mergeCloudList(notes,values.get('notes')||[],'id');
+  if(values.has('diaries'))diaries=mergeCloudList(diaries,values.get('diaries')||[],'date');
+  if(values.has('observations'))observations=mergeCloudObservations(observations,values.get('observations')||[]);
+  if(values.has('references'))applyCloudReferences(mergeCloudList(cloudReferences(),values.get('references')||[],'id'));
+  if(values.has('manuscripts'))applyCloudManuscripts(mergeCloudList(cloudManuscripts(),values.get('manuscripts')||[],'id'));
+  if(values.has('plans'))window.mergeInsightPlansFromCloud?.(values.get('plans')||{});
+  if(values.has('summaries'))window.mergeInsightSummariesFromCloud?.(values.get('summaries')||{});
+  let deleted=cloudDeletions();if(values.has('deleted'))deleted=saveCloudDeletions(keepRestoredItems([...deleted,...(values.get('deleted')||[])]));
+  if(values.has('images')){cloudRemoteImageManifest=[...(values.get('images')||[])];cloudRemoteImageIds=new Set(cloudRemoteImageManifest.map(image=>image.id));cloudRemoteImageTypes=new Map(cloudRemoteImageManifest.map(image=>[image.id,image.type]))}
+  await applyCloudDeletions(deleted);if(typeof ensureNoteSerials==='function')ensureNoteSerials();
+  localStorage.setItem('phd-review-records',JSON.stringify(records));localStorage.setItem('phd-quick-notes',JSON.stringify(notes));localStorage.setItem('phd-diary-records',JSON.stringify(diaries));localStorage.setItem('phd-observation-records',JSON.stringify(observations));refreshCloudDeleteWatch();return deleted;
+}
+
+async function pullCloudParts(){
+  let localBefore=cloudLocalSignature(),knownParts=new Map(cloudRemoteParts),metadata=await listCloudParts();
+  if(!metadata.length)return {found:false,changed:false,empty:true};
+  let changed=metadata.filter(row=>knownParts.get(row.part)?.hash!==row.content_hash),estimated=changed.reduce((sum,row)=>sum+(Number(row.size_bytes)||0),0);if(estimated)cloudRequireQuota(estimated);
+  let rows=[];if(changed.length){let names=changed.map(row=>row.part),result=await cloudOperation(signal=>cloudAbortable(cloudClient.from(CLOUD_PARTS_TABLE).select('part,payload,content_hash,updated_at,size_bytes').eq('user_id',cloudUser.id).in('part',names),signal),'读取变化的同步内容',{timeout:CLOUD_PAYLOAD_REQUEST_TIMEOUT,retries:0});rows=result.data||[];let bytes=new Blob([JSON.stringify(rows)]).size;cloudRecordDownload(bytes);localStorage.setItem(CLOUD_LAST_PAYLOAD_BYTES_KEY,String(bytes))}
+  let deleted=await applyCloudParts(rows);rememberCloudParts(metadata);
+  let deletedIds=deletionSet(deleted),downloadedImages=await downloadCloudImages(cloudRemoteImageManifest.filter(image=>!deletedIds.has(`note:${image.noteId}`)&&!deletedIds.has(`diary:${image.noteId}`))),didChange=localBefore!==cloudLocalSignature()||downloadedImages>0;
+  if(didChange)window.desktopDataChanged?.('all');let active=$('.page.active')?.id;if(active&&!window.goalSortingActive)page(active);
+  return {found:true,changed:didChange,downloadedImages,downloadedParts:rows.map(row=>row.part)};
+}
+
 async function pullCloudData(){
+  if(cloudPartsAvailable===false)return pullLegacyCloudData();
+  try{let result=await pullCloudParts();if(!result.empty)return result;let legacy=await pullLegacyCloudData();cloudPartsAvailable=true;return {...legacy,migrateToParts:true}}catch(error){if(!cloudPartsMissing(error))throw error;cloudPartsAvailable=false;return pullLegacyCloudData()}
+}
+
+async function pullLegacyCloudData(){
   let localBefore=cloudLocalSignature();
   let {data:revision}=await cloudOperation(()=>cloudClient.from('phd_sync_data').select('updated_at').eq('user_id',cloudUser.id).maybeSingle(),'检查云端更新');
   if(!revision){clearCloudRemoteState({forget:true});return {found:false,changed:false}}
@@ -311,7 +373,7 @@ async function pullCloudData(){
     }
   }
   let estimatedPayload=Number(localStorage.getItem(CLOUD_LAST_PAYLOAD_BYTES_KEY)||0);if(estimatedPayload)cloudRequireQuota(estimatedPayload);
-  let {data}=await cloudOperation(()=>cloudClient.from('phd_sync_data').select('payload,updated_at').eq('user_id',cloudUser.id).maybeSingle(),'读取云端更新');
+  let {data}=await cloudOperation(signal=>cloudAbortable(cloudClient.from('phd_sync_data').select('payload,updated_at').eq('user_id',cloudUser.id),signal).maybeSingle(),'读取云端更新',{timeout:CLOUD_PAYLOAD_REQUEST_TIMEOUT,retries:0});
   if(!data?.payload){clearCloudRemoteState({forget:true});return {found:false,changed:false}}
   let payloadBytes=new Blob([JSON.stringify(data.payload)]).size;cloudRecordDownload(payloadBytes);localStorage.setItem(CLOUD_LAST_PAYLOAD_BYTES_KEY,String(payloadBytes));
   let remote=data.payload,deleted=saveCloudDeletions(keepRestoredItems([...cloudDeletions(),...(remote.deleted||[])]));
@@ -339,7 +401,7 @@ async function pullCloudData(){
   return {found:true,changed,downloadedImages};
 }
 
-async function pushCloudData(cleanOrphans=false){
+async function pushLegacyCloudData(cleanOrphans=false){
   let allLocalImageIds=await allNoteImageIds(),skipped=cloudSkippedImages();
   skipped=saveCloudSkippedImages([...skipped].filter(id=>allLocalImageIds.includes(id)));
   let localImageIds=allLocalImageIds.filter(id=>!skipped.has(id)),pendingIds=localImageIds.filter(id=>!cloudRemoteImageIds.has(id)),images=await noteImagesByIds(pendingIds);
@@ -354,6 +416,24 @@ async function pushCloudData(cleanOrphans=false){
   if(cleanOrphans){cloudStatus('正在整理云端图片…');removedOrphans=await removeOrphanCloudImages(localImageIds.map(id=>({id})));localStorage.setItem(CLOUD_CLEANUP_LAST_KEY,String(Date.now()))}
   if(!cloudPayloadMatchesRemote(payload))throw cloudConflictError();
   return {bytes:uploadedBytes+payloadBytes,changed:payloadChanged||uploadedBytes>0||removedImages>0||removedOrphans>0,verified:true};
+}
+
+async function pushCloudPartsData(cleanOrphans=false){
+  let allLocalImageIds=await allNoteImageIds(),skipped=cloudSkippedImages();
+  skipped=saveCloudSkippedImages([...skipped].filter(id=>allLocalImageIds.includes(id)));
+  let localImageIds=allLocalImageIds.filter(id=>!skipped.has(id)),pendingIds=localImageIds.filter(id=>!cloudRemoteImageIds.has(id)),images=await noteImagesByIds(pendingIds);
+  if(images.length!==pendingIds.length)throw new Error('本机图片索引不完整，请重新打开应用后再同步');
+  let removedImages=await removeDeletedCloudImages(),{cloudImageTypes,cloudImageSizes,uploadedBytes}=await uploadCloudImages(images),remoteImages=new Map((cloudRemotePayload?.images||cloudRemoteImageManifest||[]).map(image=>[image.id,image])),newImages=new Map(images.map(image=>[image.id,image]));
+  let imageManifest=localImageIds.map(id=>{let source=newImages.get(id)||remoteImages.get(id);if(!source)throw new Error(`图片 ${id} 的同步信息缺失`);return {id,noteId:source.noteId,name:source.name,type:cloudImageTypes.get(id)||cloudRemoteImageTypes.get(id)||source.type||source.blob?.type||'image/jpeg',size:cloudImageSizes.get(id)||Number(source.size)||Number(source.blob?.size)||0}}),parts=cloudPayloadParts(cloudSnapshot(imageManifest,skipped)),changedParts=CLOUD_SYNC_PARTS.filter(part=>cloudRemoteParts.get(part)?.hash!==cloudValueFingerprint(parts[part])),payloadBytes=0;
+  for(let index=0;index<changedParts.length;index++){let part=changedParts[index];cloudStatus(`正在保存${cloudPartLabel(part)} ${index+1}/${changedParts.length}…`);payloadBytes+=await saveCloudPart(part,parts[part])}
+  let removedOrphans=0;if(cleanOrphans){cloudStatus('正在整理云端图片…');removedOrphans=await removeOrphanCloudImages(localImageIds.map(id=>({id})));localStorage.setItem(CLOUD_CLEANUP_LAST_KEY,String(Date.now()))}
+  if(!cloudPartsMatch(parts))throw cloudConflictError();
+  return {bytes:uploadedBytes+payloadBytes,changed:changedParts.length>0||uploadedBytes>0||removedImages>0||removedOrphans>0,changedParts,verified:true};
+}
+
+async function pushCloudData(cleanOrphans=false){
+  if(cloudPartsAvailable===false)return pushLegacyCloudData(cleanOrphans);
+  try{if(cloudPartsAvailable===null)await listCloudParts();return await pushCloudPartsData(cleanOrphans)}catch(error){if(!cloudPartsMissing(error))throw error;cloudPartsAvailable=false;return pushLegacyCloudData(cleanOrphans)}
 }
 
 async function syncCloud(pullFirst=false,queueIfBusy=false,manual=false){

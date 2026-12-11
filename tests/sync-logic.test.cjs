@@ -19,12 +19,19 @@ global.restoreNoteImages=async()=>{};
 global.page=()=>{};
 
 const source=fs.readFileSync(path.join(appRoot,'sync-ui.js'),'utf8');
+const schema=fs.readFileSync(path.join(appRoot,'supabase-schema.sql'),'utf8');
+assert(source.includes('CLOUD_PAYLOAD_REQUEST_TIMEOUT=120000'));
+assert(source.includes("'读取云端更新',{timeout:CLOUD_PAYLOAD_REQUEST_TIMEOUT,retries:0}"));
+assert(schema.includes('create table if not exists public.phd_sync_parts'));
+assert(schema.includes('primary key (user_id, part)'));
 assert(fs.readFileSync(path.join(appRoot,'insight-plans.js'),'utf8').includes('mergeInsightPlans(insightPlans,remote),{sync:false}'));
 const marker='\nensureCloudSettings();';
 const core=source.slice(0,source.indexOf(marker));
 if(!core.includes('async function pushCloudData'))throw new Error('sync core extraction failed');
 
 eval(`${core}\n;globalThis.runSyncTests=async function(){
+  cloudPartsAvailable=false;
+  assert(cloudPartsMissing({code:'PGRST205',message:'table missing'}));assert(cloudPartsMissing(new Error('relation public.phd_sync_parts does not exist')));
   const updateTable=handler=>({update:row=>{let query={eq:()=>query,select:()=>query,maybeSingle:()=>handler(row)};return query}});
   let attempts=0;
   let retryValue=await cloudOperation(async()=>{attempts++;if(attempts===1)throw new Error('temporary');return {data:'ok'}},'test',{timeout:100,retries:1});
@@ -44,6 +51,7 @@ eval(`${core}\n;globalThis.runSyncTests=async function(){
   let emptyUploads=0;notes.push({id:'note-empty',date:'2026-09-17',createdAt:'2026-09-17T12:34:00Z',text:'用于定位的问题记录'});cloudClient={storage:{from:()=>({upload:async()=>{emptyUploads++;return {error:null}}})}};let emptyError;try{await uploadCloudImages([{id:'empty',noteId:'note-empty',name:'empty.jpg',type:'image/jpeg',blob:new Blob([])}])}catch(error){emptyError=error}assert(/内容为空/.test(emptyError.message));assert(/位置：随手记 · 2026-09-17/.test(emptyError.message));assert.equal(emptyError.cloudImage.kind,'随手记');assert.equal(emptyUploads,0);
 
   let timedOut=false;try{await cloudOperation(()=>new Promise(()=>{}),'timeout test',{timeout:20,retries:0})}catch(error){timedOut=/超时/.test(error.message)}assert(timedOut);
+  let abortedSignal=null,abortError=null;try{await cloudTimed(signal=>new Promise((resolve,reject)=>{abortedSignal=signal;signal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true})}),20,'abort test')}catch(error){abortError=error}assert(abortedSignal?.aborted);assert(/abort test超时/.test(abortError?.message));
   let slowWorkerFinished=false;
   cloudClient={storage:{from:()=>({upload:async path=>{if(path.endsWith('/img1')){await cloudWait(5);return {error:new Error('failed')}}await cloudWait(30);slowWorkerFinished=true;return {error:null}}})}};
   let rejected=false;try{await uploadCloudImages(images.slice(0,2))}catch{rejected=true}assert(rejected);assert(slowWorkerFinished);
@@ -90,7 +98,15 @@ eval(`${core}\n;globalThis.runSyncTests=async function(){
   await pullCloudData();assert.equal(syncedReferences.length,2);assert.equal(syncedManuscripts.length,2);assert(syncedReferences.some(item=>item.id==='reference-local'));assert(syncedReferences.some(item=>item.id==='reference-remote'));assert(syncedManuscripts.some(item=>item.id==='manuscript-local'));assert(syncedManuscripts.some(item=>item.id==='manuscript-remote'));
   rememberCloudRemotePayload(cloudSnapshot([]),cloudRemoteUpdatedAt);let selectedFields=[];cloudClient={from:()=>({select:fields=>{selectedFields.push(fields);return {eq:()=>({maybeSingle:async()=>({data:{updated_at:cloudRemoteUpdatedAt},error:null})})}}})};let skippedPull=await pullCloudData();assert.equal(skippedPull.skippedPayload,true);assert.deepEqual(selectedFields,['updated_at']);
   rememberCloudDeletion('reference','reference-remote');rememberCloudDeletion('manuscript','manuscript-remote');await applyCloudDeletions();assert.equal(syncedReferences.length,1);assert.equal(syncedManuscripts.length,1);
-  console.log('SYNC_LOGIC_OK',{retryAttempts:attempts,quotaAttempts,maxConcurrency:maxActive,incrementalIds:requestedIds,incrementalDownloads:restoredImageIds,manifest:savedPayload.images.length,lightweightPull:selectedFields,conflictProtected:true,equalTimestampConverged:true,referencesAndManuscripts:true});
+  storage.delete(CLOUD_SKIPPED_IMAGES_KEY);allNoteImageIds=async()=>[];noteImagesByIds=async()=>[];cloudRemoteImageManifest=[];cloudRemoteImageIds=new Set();cloudRemoteImageTypes=new Map();
+  let partsBefore=cloudPayloadParts(cloudSnapshot([],new Set())),partStamp='2026-09-21T01:00:00.000Z';cloudRemoteParts=new Map(CLOUD_SYNC_PARTS.map(part=>[part,{hash:cloudValueFingerprint(partsBefore[part]),updatedAt:partStamp,size:0}]));cloudPartsAvailable=true;
+  notes.push({id:'incremental-note',date:'2026-09-21',text:'只修改随手记',updatedAt:'2026-09-21T02:00:00.000Z'});let partWrites=[];
+  cloudClient={storage:{from:()=>({remove:async()=>({error:null})})},from:()=>({update:row=>{let selectedPart='',query={eq:(field,value)=>{if(field==='part')selectedPart=value;return query},select:()=>query,maybeSingle:async()=>{partWrites.push(selectedPart);return {data:{content_hash:row.content_hash,updated_at:row.updated_at,size_bytes:row.size_bytes},error:null}}};return query}})};
+  let incrementalPush=await pushCloudData(false);assert.deepEqual(partWrites,['notes']);assert.deepEqual(incrementalPush.changedParts,['notes']);await pushCloudData(false);assert.deepEqual(partWrites,['notes']);
+  let remoteReference={id:'incremental-reference',title:'云端新增文献',updatedAt:'2026-09-21T03:00:00.000Z'},remoteReferencePayload=[...syncedReferences,remoteReference],remoteReferenceHash=cloudValueFingerprint(remoteReferencePayload),partMetadata=CLOUD_SYNC_PARTS.map(part=>{let known=cloudRemoteParts.get(part);return {part,content_hash:part==='references'?remoteReferenceHash:known.hash,updated_at:part==='references'?'2026-09-21T03:00:00.000Z':known.updatedAt,size_bytes:part==='references'?new Blob([JSON.stringify(remoteReferencePayload)]).size:known.size}}),requestedParts=[];
+  cloudClient={storage:{from:()=>({download:async()=>({data:null,error:null})})},from:()=>({select:fields=>{let query={eq:()=>query,in:async(field,names)=>{requestedParts=[...names];return {data:[{part:'references',payload:remoteReferencePayload,content_hash:remoteReferenceHash,updated_at:'2026-09-21T03:00:00.000Z',size_bytes:new Blob([JSON.stringify(remoteReferencePayload)]).size}],error:null}},then:(resolve,reject)=>Promise.resolve({data:partMetadata,error:null}).then(resolve,reject)};return query}})};
+  let incrementalPull=await pullCloudData();assert.deepEqual(requestedParts,['references']);assert.deepEqual(incrementalPull.downloadedParts,['references']);assert(syncedReferences.some(item=>item.id==='incremental-reference'));
+  console.log('SYNC_LOGIC_OK',{retryAttempts:attempts,quotaAttempts,maxConcurrency:maxActive,incrementalIds:requestedIds,incrementalDownloads:restoredImageIds,manifest:savedPayload.images.length,lightweightPull:selectedFields,incrementalPartWrites:partWrites,incrementalPartReads:requestedParts,conflictProtected:true,equalTimestampConverged:true,referencesAndManuscripts:true});
 }`);
 
 runSyncTests().catch(error=>{console.error(error);process.exitCode=1});
