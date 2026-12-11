@@ -19,6 +19,7 @@ const server=http.createServer((request,response)=>{const relative=decodeURIComp
     const result=await page.evaluate(()=>({
       size:document.querySelector('#fullBackupSize').textContent,
       quota:document.querySelector('#cloudQuotaSummary').textContent,
+      cloudStorage:document.querySelector('#cloudStorageSummary').textContent,
       manual:document.querySelector('#cloudExportBackup').textContent,
       fullBackupDisabled:document.querySelector('#fullBackup').disabled,
       cloudBackupDisabled:document.querySelector('#cloudExportBackup').disabled,
@@ -28,6 +29,7 @@ const server=http.createServer((request,response)=>{const relative=decodeURIComp
     }));
     assert.match(result.size,/当前完整备份包：\d/);
     assert.match(result.quota,/今日两端合计/);
+    assert.match(result.cloudStorage,/当前云端同步数据/);
     assert.equal(result.manual,'导出完整备份包手动传输');
     assert.equal(result.fullBackupDisabled,false);
     assert.equal(result.cloudBackupDisabled,false);

@@ -9,7 +9,8 @@ const status={textContent:''};
 global.$=selector=>selector==='#cloudStatus'?status:null;
 global.records=[];global.notes=[];global.diaries=[];global.observations=[];
 let syncedReferences=[],syncedManuscripts=[];
-global.window={getInsightPlansForSync:()=>({week:{},month:{}}),getReferencesForSync:()=>syncedReferences,getManuscriptsForSync:()=>syncedManuscripts,applyReferencesFromCloud:items=>{syncedReferences=items},applyManuscriptsFromCloud:items=>{syncedManuscripts=items}};
+const storedData=new Map();
+global.window={phdDataStore:{get:(key,fallback=[])=>storedData.has(key)?storedData.get(key):fallback,set:async(key,value)=>storedData.set(key,value),setMany:async values=>Object.entries(values).forEach(([key,value])=>storedData.set(key,value))},getInsightPlansForSync:()=>({week:{},month:{}}),getReferencesForSync:()=>syncedReferences,getManuscriptsForSync:()=>syncedManuscripts,applyReferencesFromCloud:items=>{syncedReferences=items},applyManuscriptsFromCloud:items=>{syncedManuscripts=items}};
 global.deleteNoteImages=async()=>{};
 global.deleteDiaryImages=async()=>{};
 global.allNoteImages=async()=>[];
@@ -43,7 +44,7 @@ eval(`${core}\n;globalThis.runSyncTests=async function(){
   let collectionSnapshot=cloudSnapshot();assert.equal(collectionSnapshot.version,2);assert.equal(collectionSnapshot.references[0].title,'本机参考文献');assert.equal(collectionSnapshot.manuscripts[0].title,'本机文稿');
 
   cloudUser={id:'user'};let active=0,maxActive=0,uploaded=[];
-  let rememberedPayload={version:2,records:[],notes:[],diaries:[],observations:[],references:[],manuscripts:[],plans:{},summaries:{},deleted:[],images:[{id:'remembered',noteId:'note',name:'remembered.jpg',type:'image/jpeg'}]};rememberCloudRemotePayload(rememberedPayload,'2026-09-18T00:00:00Z');clearCloudRemoteState();restoreCloudRemoteState();assert.equal(cloudRemoteUpdatedAt,'2026-09-18T00:00:00Z');assert.equal(cloudRemoteImageManifest[0].id,'remembered');assert(cloudPayloadMatchesRemote(rememberedPayload));clearCloudRemoteState();
+  let rememberedPayload={version:2,records:[],notes:[],diaries:[],observations:[],references:[],manuscripts:[],plans:{},summaries:{},deleted:[],images:[{id:'remembered',noteId:'note',name:'remembered.jpg',type:'image/jpeg',size:123}]};rememberCloudRemotePayload(rememberedPayload,'2026-09-18T00:00:00Z');let storageInfo=cloudStorageInfo();assert.equal(storageInfo.imageBytes,123);assert.equal(storageInfo.totalBytes,storageInfo.recordBytes+123);clearCloudRemoteState();restoreCloudRemoteState();assert.equal(cloudRemoteUpdatedAt,'2026-09-18T00:00:00Z');assert.equal(cloudRemoteImageManifest[0].id,'remembered');assert(cloudPayloadMatchesRemote(rememberedPayload));clearCloudRemoteState();
   cloudClient={storage:{from:()=>({upload:async(path,content)=>{assert(content instanceof ArrayBuffer);assert(content.byteLength>0);active++;maxActive=Math.max(maxActive,active);await cloudWait(10);uploaded.push([path,content.byteLength]);active--;return {error:null}}})}};
   let images=[1,2,3].map(n=>({id:'img'+n,noteId:'note',name:'img'+n+'.jpg',type:'image/jpeg',blob:new Blob([new Uint8Array(100)] ,{type:'image/jpeg'})}));
   let uploadResult=await uploadCloudImages(images);
@@ -83,7 +84,7 @@ eval(`${core}\n;globalThis.runSyncTests=async function(){
   await pullCloudData();
   assert.equal(observations.length,2);
   assert.equal(observations.find(item=>item.id==='observation-remote').analysis,'它在觅食');
-  assert.equal(JSON.parse(storage.get('phd-observation-records')).length,2);
+  assert.equal(storedData.get('phd-observation-records').length,2);
   refreshCloudDeleteWatch();observations=observations.filter(item=>item.id!=='observation-remote');watchCloudDeletes();
   assert(cloudDeletions().some(item=>item.kind==='observation'&&item.id==='observation-remote'));
   let observationPayload;allNoteImageIds=async()=>[];noteImagesByIds=async()=>[];
@@ -103,10 +104,13 @@ eval(`${core}\n;globalThis.runSyncTests=async function(){
   notes.push({id:'incremental-note',date:'2026-09-21',text:'只修改随手记',updatedAt:'2026-09-21T02:00:00.000Z'});let partWrites=[];
   cloudClient={storage:{from:()=>({remove:async()=>({error:null})})},from:()=>({update:row=>{let selectedPart='',query={eq:(field,value)=>{if(field==='part')selectedPart=value;return query},select:()=>query,maybeSingle:async()=>{partWrites.push(selectedPart);return {data:{content_hash:row.content_hash,updated_at:row.updated_at,size_bytes:row.size_bytes},error:null}}};return query}})};
   let incrementalPush=await pushCloudData(false);assert.deepEqual(partWrites,['notes']);assert.deepEqual(incrementalPush.changedParts,['notes']);await pushCloudData(false);assert.deepEqual(partWrites,['notes']);
+  let partImageRequests=[],partImageUploads=0;allNoteImageIds=async()=>['part-image'];noteImagesByIds=async ids=>{partImageRequests.push([...ids]);return ids.map(id=>({id,noteId:'incremental-note',name:'part-image.jpg',type:'image/jpeg',blob:new Blob([new Uint8Array(120)],{type:'image/jpeg'})}))};cloudRemoteImageManifest=[];cloudRemoteImageIds=new Set();cloudRemoteImageTypes=new Map();
+  cloudClient={storage:{from:()=>({upload:async()=>{partImageUploads++;return {error:null}},remove:async()=>({error:null})})},from:()=>({update:row=>{let selectedPart='',query={eq:(field,value)=>{if(field==='part')selectedPart=value;return query},select:()=>query,maybeSingle:async()=>({data:{content_hash:row.content_hash,updated_at:row.updated_at,size_bytes:row.size_bytes},error:null})};return query}})};
+  await pushCloudData(false);await pushCloudData(false);assert.deepEqual(partImageRequests,[['part-image'],[]]);assert.equal(partImageUploads,1);assert(cloudRemoteImageIds.has('part-image'));assert.equal(cloudStorageInfo().imageBytes,120);
   let remoteReference={id:'incremental-reference',title:'云端新增文献',updatedAt:'2026-09-21T03:00:00.000Z'},remoteReferencePayload=[...syncedReferences,remoteReference],remoteReferenceHash=cloudValueFingerprint(remoteReferencePayload),partMetadata=CLOUD_SYNC_PARTS.map(part=>{let known=cloudRemoteParts.get(part);return {part,content_hash:part==='references'?remoteReferenceHash:known.hash,updated_at:part==='references'?'2026-09-21T03:00:00.000Z':known.updatedAt,size_bytes:part==='references'?new Blob([JSON.stringify(remoteReferencePayload)]).size:known.size}}),requestedParts=[];
   cloudClient={storage:{from:()=>({download:async()=>({data:null,error:null})})},from:()=>({select:fields=>{let query={eq:()=>query,in:async(field,names)=>{requestedParts=[...names];return {data:[{part:'references',payload:remoteReferencePayload,content_hash:remoteReferenceHash,updated_at:'2026-09-21T03:00:00.000Z',size_bytes:new Blob([JSON.stringify(remoteReferencePayload)]).size}],error:null}},then:(resolve,reject)=>Promise.resolve({data:partMetadata,error:null}).then(resolve,reject)};return query}})};
   let incrementalPull=await pullCloudData();assert.deepEqual(requestedParts,['references']);assert.deepEqual(incrementalPull.downloadedParts,['references']);assert(syncedReferences.some(item=>item.id==='incremental-reference'));
-  console.log('SYNC_LOGIC_OK',{retryAttempts:attempts,quotaAttempts,maxConcurrency:maxActive,incrementalIds:requestedIds,incrementalDownloads:restoredImageIds,manifest:savedPayload.images.length,lightweightPull:selectedFields,incrementalPartWrites:partWrites,incrementalPartReads:requestedParts,conflictProtected:true,equalTimestampConverged:true,referencesAndManuscripts:true});
+  console.log('SYNC_LOGIC_OK',{retryAttempts:attempts,quotaAttempts,maxConcurrency:maxActive,incrementalIds:requestedIds,incrementalDownloads:restoredImageIds,manifest:savedPayload.images.length,lightweightPull:selectedFields,incrementalPartWrites:partWrites,incrementalPartReads:requestedParts,imageUploadDeduplicated:partImageUploads===1,cloudStorageMeasured:true,conflictProtected:true,equalTimestampConverged:true,referencesAndManuscripts:true});
 }`);
 
 runSyncTests().catch(error=>{console.error(error);process.exitCode=1});
